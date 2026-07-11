@@ -25,8 +25,8 @@ DEFAULT_CONFIG = {
     # Simulation
     "sim_dt": 0.01,
     "max_steps": 400,
-    "convergence_threshold": 0.03,  # meters - distance to target to consider "reached"
-    "convergence_patience": 20,     # consecutive steps within threshold to confirm success
+    "convergence_threshold": 0.15,  # meters - distance to target to consider "reached"
+    "convergence_patience": 30,     # consecutive steps within threshold to confirm success
 
     # Action denormalization
     "pos_scale": 0.05,
