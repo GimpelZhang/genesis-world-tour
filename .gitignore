@@ -1,0 +1,12 @@
+# Evaluation outputs (large binary files)
+stage1_eval/*.mp4
+stage1_eval/*.png
+stage1_eval/*.json
+!stage1_eval/.gitkeep
+
+# Python
+__pycache__/
+*.pyc
+
+# OMC state
+.omc/
