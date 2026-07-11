@@ -176,15 +176,15 @@ def main():
     franka_urdf = os.path.join(os.path.dirname(gs.__file__), "assets", "urdf", "panda_bullet", "panda.urdf")
     franka = scene.add_entity(gs.morphs.URDF(file=franka_urdf, pos=(0.0, 0.0, 0.0)))
 
-    table = scene.add_entity(gs.morphs.Box(
-        pos=cfg["table_pos"], size=cfg["table_size"], fixed=True,
+    table = scene.add_entity(
+        gs.morphs.Box(pos=cfg["table_pos"], size=cfg["table_size"], fixed=True),
         surface=gs.surfaces.Plastic(color=(0.6, 0.6, 0.6)),
-    ))
+    )
 
-    red_block = scene.add_entity(gs.morphs.Box(
-        pos=cfg["block_pos"], size=cfg["block_size"],
+    red_block = scene.add_entity(
+        gs.morphs.Box(pos=cfg["block_pos"], size=cfg["block_size"]),
         surface=gs.surfaces.Plastic(color=(1.0, 0.0, 0.0)),
-    ))
+    )
 
     cam = scene.add_camera(
         res=cfg["video_res"],
