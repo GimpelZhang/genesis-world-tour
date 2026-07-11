@@ -270,16 +270,16 @@ def main():
         target_ee_pos = current_pos + action["delta_pos"]
         target_ee_quat = compute_target_quat(current_quat, action["delta_rot"])
 
-        # IK solve
+        # IK solve - returns full qpos (16,), index with motors_dof for arm joints
         try:
             qpos_target = franka.inverse_kinematics(
                 link=end_effector, pos=target_ee_pos, quat=target_ee_quat,
             )
-            joint_targets = qpos_target[:-2]
+            joint_targets = qpos_target[motors_dof]
         except Exception as e:
             if step_idx % 50 == 0:
                 print(f"  [Step {step_idx}] IK failed: {e}")
-            joint_targets = franka.get_qpos().cpu().numpy()[:7]
+            joint_targets = franka.get_qpos()[motors_dof]
 
         # Gripper control
         finger_targets = map_gripper(action["gripper"], cfg["gripper_threshold"])
