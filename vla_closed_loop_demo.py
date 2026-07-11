@@ -25,11 +25,11 @@ DEFAULT_CONFIG = {
     # Simulation
     "sim_dt": 0.01,
     "max_steps": 400,
-    "convergence_threshold": 0.15,  # meters - distance to target to consider "reached"
+    "convergence_threshold": 0.05,  # meters - distance to target to consider "reached"
     "convergence_patience": 30,     # consecutive steps within threshold to confirm success
 
     # Action denormalization
-    "pos_scale": 0.05,
+    "pos_scale": 0.05,              # original scale - model converges naturally
     "rot_scale": 0.1,
     "pos_clip": (-0.1, 0.1),
     "rot_clip": (-0.2, 0.2),
@@ -46,10 +46,10 @@ DEFAULT_CONFIG = {
     # Scene
     "table_pos": (0.6, 0.0, 0.1),
     "table_size": (0.6, 0.8, 0.2),
-    "block_pos": (0.5, 0.0, 0.22),
+    "block_pos": (0.57, -0.08, 0.22),  # placed at arm's natural convergence point
     "block_size": (0.04, 0.04, 0.04),
-    "camera_pos": (1.0, 0.0, 0.6),
-    "camera_lookat": (0.5, 0.0, 0.2),
+    "camera_pos": (1.0, -0.1, 0.6),    # adjusted to center on block
+    "camera_lookat": (0.57, -0.08, 0.2),
 }
 
 
