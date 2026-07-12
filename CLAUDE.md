@@ -4,8 +4,8 @@
 
 End-to-end VLA (Vision-Language-Action) model closed-loop simulation using **OpenVLA-7B** + **Genesis World** on a headless cloud server. The robot (Franka Panda) receives camera images, runs VLA inference, and executes actions in physics simulation.
 
-**Branch**: `feature-stage1`
-**Status**: Stage 1 complete — "reach the red block" task succeeded (step 189, distance 0.0285m)
+**Branch**: `feature-stage2`
+**Status**: Stage 2 complete — 3-scene batch evaluation finished, 0/3 lift success (expected: gripper always open)
 
 ## Environment
 
@@ -23,6 +23,7 @@ End-to-end VLA (Vision-Language-Action) model closed-loop simulation using **Ope
 
 ## Quick Start
 
+### Stage 1: Single scene demo
 ```bash
 source /home/vipuser/miniconda3/etc/profile.d/conda.sh
 conda activate /mnt/robot/conda/envs/autosim
@@ -30,16 +31,24 @@ source /mnt/robot/genesis_vla_env.sh
 python vla_closed_loop_demo.py --task "reach the red block" --steps 500 --output_dir stage1_eval
 ```
 
+### Stage 2: Batch evaluation
+```bash
+python batch_eval_vla.py --output_dir stage2_eval --steps 1000
+# Single scene: --scenes eval_scene_2_with_distractor
+```
+
 ## Code Structure
 
 ```
-vla_closed_loop_demo.py          # Main demo script (merged, configurable via CLI args)
-stage1_eval/                     # Output directory for simulation artifacts
-  eval_rollout_*.mp4             # Full simulation video
-  trajectory_*.json              # Per-step EE position, block position, gripper state
-  raw_actions_*.json             # VLA raw 7-DoF action outputs
-  run_log_*.json                 # Run config and result summary
-  frame_*.png, first_frame_*.png # Keyframes
+vla_closed_loop_demo.py          # Stage 1 main demo script
+scene_factory.py                 # Stage 2: config-driven scene generation factory
+batch_eval_vla.py                # Stage 2: batch VLA closed-loop evaluation
+stage1_eval/                     # Stage 1 output directory
+stage2_eval/                     # Stage 2 output directory
+  eval_scene_1_blue_target/      # Scene 1: blue target variant
+  eval_scene_2_with_distractor/  # Scene 2: red target + green distractor
+  eval_scene_3_visual_perturbation/ # Scene 3: camera shift + dim light
+  eval_summary.json              # Structured evaluation report
 ```
 
 ## Critical API Gotchas (genesis-world 1.2.2)
@@ -124,19 +133,28 @@ Key findings from extensive testing:
 | convergence_threshold | 0.05m | |
 | convergence_patience | 30 steps | |
 
+## Stage 2 Results
+
+| Scene | Task | Z Lift | Result | Notes |
+|-------|------|--------|--------|-------|
+| eval_scene_1_blue_target | Pick up blue block | -0.0001m | FAIL | Blue target at (0.57,-0.10,0.22) |
+| eval_scene_2_with_distractor | Pick up red block | -0.0001m | FAIL | Red target + green distractor |
+| eval_scene_3_visual_perturbation | Pick up red block | -0.0001m | FAIL | Camera Y-shift + dim light |
+
+**Key Finding**: OpenVLA-7B (bridge_orig) consistently converges to ~(0.575, -0.081, 0.244) regardless of scene variations (color, distractors, camera/lighting). Gripper always outputs 0.0 (open), so "lift" tasks cannot succeed. The model is robust to visual perturbations but cannot grasp.
+
+**Stage 2 API Discovery**: Genesis lighting API uses `gs.options.VisOptions(ambient_light=(R,G,B), lights=[DirectionalLight(...)])` passed to `gs.Scene(vis_options=...)`.
+
 ## Documentation
 
 - `/mnt/genesis-world-tour-docs/Stage1_Plan_Detailed.md` — Original execution plan
 - `/mnt/genesis-world-tour-docs/Complete_Stage_1.md` — Detailed debugging log with all pitfalls
+- `/mnt/genesis-world-tour-docs/Stage2_Plan.md` — Stage 2 high-level plan
+- `/mnt/genesis-world-tour-docs/Stage2_Plan_Detailed.md` — Stage 2 detailed execution plan
+- `/mnt/genesis-world-tour-docs/Genesis_World_Interface.md` — VLA↔Genesis interface specification
 
-## Git History (feature-stage1)
+## Git History (feature-stage2)
 
 ```
-a21b7b5 Achieve 0.05m convergence: place block at arm's natural reach point
-2b83985 Stage 1 VLA closed-loop simulation complete
-0a8bc12 Widen convergence threshold to 0.15m, patience to 30 steps
-b422262 Fix IK joint extraction: use motors_dof index, not slicing
-60df526 Fix surface API: pass to add_entity(), not morph constructor
-2753bb4 Merge VLA demo scripts into single configurable version
-8ad250e Initial commit
+(feature-stage2 branch, based on master after feature-stage1 merge)
 ```
