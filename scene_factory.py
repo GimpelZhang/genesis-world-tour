@@ -17,10 +17,10 @@ from genesis.options.vis import DirectionalLight, AmbientLight
 
 SCENE_1 = {
     "name": "eval_scene_1_blue_target",
-    "task_instruction": "Pick up the blue block and lift it.",
+    "task_instruction": "reach the blue block",
     "target": {
         "type": "box",
-        "pos": (0.57, -0.10, 0.22),   # 偏右 Y=-0.10，在模型收敛点附近
+        "pos": (0.71, 0.01, 0.22),    # At finger convergence point
         "size": (0.04, 0.04, 0.04),
         "color": (0.0, 0.0, 1.0),     # 蓝色
     },
@@ -29,35 +29,35 @@ SCENE_1 = {
 
 SCENE_2 = {
     "name": "eval_scene_2_with_distractor",
-    "task_instruction": "Pick up the red block and lift it.",
+    "task_instruction": "reach the red block",
     "target": {
         "type": "box",
-        "pos": (0.57, -0.08, 0.22),   # Stage 1 成功位置
+        "pos": (0.71, 0.01, 0.22),    # At finger convergence point
         "size": (0.04, 0.04, 0.04),
         "color": (1.0, 0.0, 0.0),     # 红色
     },
     "distractors": [
         {
             "type": "box",
-            "pos": (0.50, 0.05, 0.23),  # 目标左上方偏移 ~15cm
-            "size": (0.06, 0.06, 0.06), # 比目标大
-            "color": (0.0, 1.0, 0.0),   # 绿色，视觉上更显眼
+            "pos": (0.65, -0.05, 0.23),  # 目标左上方偏移 ~10cm
+            "size": (0.06, 0.06, 0.06),  # 比目标大
+            "color": (0.0, 1.0, 0.0),    # 绿色，视觉上更显眼
         },
     ],
 }
 
 SCENE_3 = {
     "name": "eval_scene_3_visual_perturbation",
-    "task_instruction": "Pick up the red block and lift it.",
+    "task_instruction": "reach the red block",
     "target": {
         "type": "box",
-        "pos": (0.57, -0.08, 0.22),   # Stage 1 成功位置
+        "pos": (0.71, 0.01, 0.22),    # At finger convergence point
         "size": (0.04, 0.04, 0.04),
         "color": (1.0, 0.0, 0.0),     # 红色
     },
     "camera": {
         "sensor_pos": (1.0, -0.25, 0.6),      # Y 轴偏移 -0.15m
-        "sensor_lookat": (0.57, -0.08, 0.2),  # 目标点不变
+        "sensor_lookat": (0.71, 0.01, 0.2),   # 目标点
     },
     "lighting": {
         "ambient_light": (0.15, 0.15, 0.15),   # 暗光环境

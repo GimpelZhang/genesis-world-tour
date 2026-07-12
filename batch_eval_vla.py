@@ -217,17 +217,32 @@ def run_single_scene(model, processor, config, output_dir, max_steps=1000):
             print(f"  [Step {step_idx}] NaN/Inf detected - stopping")
             break
 
-        # 成功判定：目标物体 Z 高度 > 初始高度 + 0.08m
-        current_target_z = block_pos_now[2]
-        if current_target_z > target_z_init + lift_threshold:
-            converged_steps += 1
-            if converged_steps >= 5 and not task_completed:  # 连续 5 步确认
-                task_completed = True
-                completion_step = step_idx
-                print(f"  *** TASK COMPLETED at step {step_idx}! ***")
-                print(f"      Target Z: {current_target_z:.4f} > {target_z_init + lift_threshold:.4f}")
+        # 成功判定：根据任务类型选择标准
+        finger_dist = np.linalg.norm(finger_center_pos - block_pos_now)
+
+        if "reach" in instruction.lower():
+            # Reach task: finger within 5cm of block
+            if finger_dist < 0.05:
+                converged_steps += 1
+                if converged_steps >= 30 and not task_completed:
+                    task_completed = True
+                    completion_step = step_idx
+                    print(f"  *** TASK COMPLETED at step {step_idx}! ***")
+                    print(f"      Finger dist: {finger_dist:.4f}m < 0.05m")
+            else:
+                converged_steps = 0
         else:
-            converged_steps = 0
+            # Pick-and-lift task: Z height > initial + 0.08m
+            current_target_z = block_pos_now[2]
+            if current_target_z > target_z_init + lift_threshold:
+                converged_steps += 1
+                if converged_steps >= 5 and not task_completed:
+                    task_completed = True
+                    completion_step = step_idx
+                    print(f"  *** TASK COMPLETED at step {step_idx}! ***")
+                    print(f"      Target Z: {current_target_z:.4f} > {target_z_init + lift_threshold:.4f}")
+            else:
+                converged_steps = 0
 
         # 进度日志
         if step_idx % 50 == 0:

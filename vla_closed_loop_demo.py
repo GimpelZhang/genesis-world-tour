@@ -308,20 +308,26 @@ def main():
             # After convergence, override the model's actions completely
             # The model outputs near-zero actions, so we need to take over
 
-            if steps_since_completion < 50:
-                # Phase 1: Lower arm to block level
-                # Use IK to move link7 to a position where fingers are at block height
-                # From measurements: when link7 is at (0.58, -0.09, 0.245), fingers are at (0.71, 0.01, 0.243)
-                # We need fingers at block height (0.22), so link7 should be at ~0.245 - (0.243 - 0.22) = 0.222
-                # But this is approximate - let's try lowering by 3cm
-                target_ee_pos = np.array([ee_pos[0], ee_pos[1], ee_pos[2] - 0.03])
+            if steps_since_completion < 60:
+                # Phase 1: Lower arm slowly to block level
+                # Fingers are at Z~0.24, block at Z~0.22
+                # Lower link7 by 2cm (fingers will move down ~2cm)
+                lower_amount = min(0.02, steps_since_completion * 0.001)  # Gradual lowering
+                target_ee_pos = np.array([ee_pos[0], ee_pos[1], ee_pos[2] - lower_amount])
                 finger_targets = np.array([0.04, 0.04])  # Keep open while lowering
-            elif steps_since_completion < 80:
-                # Phase 2: Close gripper
-                finger_targets = np.array([0.0, 0.0])  # Close
+            elif steps_since_completion < 90:
+                # Phase 2: Close gripper slowly
+                # Ramp from open to closed
+                close_progress = (steps_since_completion - 60) / 30.0  # 0 to 1
+                finger_opening = 0.04 * (1.0 - close_progress)  # 0.04 to 0.0
+                finger_targets = np.array([finger_opening, finger_opening])
+            elif steps_since_completion < 120:
+                # Phase 3: Hold with gripper closed
+                finger_targets = np.array([0.0, 0.0])  # Fully closed
             else:
-                # Phase 3: Lift
-                target_ee_pos = np.array([ee_pos[0], ee_pos[1], ee_pos[2] + 0.10])
+                # Phase 4: Lift
+                lift_amount = min(0.15, (steps_since_completion - 120) * 0.005)  # Gradual lift
+                target_ee_pos = np.array([ee_pos[0], ee_pos[1], ee_pos[2] + lift_amount])
                 finger_targets = np.array([0.0, 0.0])  # Keep closed
         else:
             finger_targets = map_gripper(action["gripper"], cfg["gripper_threshold"])
