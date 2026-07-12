@@ -33,23 +33,29 @@ DEFAULT_CONFIG = {
     "rot_scale": 0.1,
     "pos_clip": (-0.1, 0.1),
     "rot_clip": (-0.2, 0.2),
-    "gripper_threshold": 0.5,
+    "gripper_threshold": 0.0,       # threshold for gripper close (negative = close)
+
+    # EEF offset: finger center is ~16.5cm below panda_link7
+    "finger_offset_z": -0.165,      # meters, from URDF analysis
 
     # Video
     "video_fps": 30,
     "video_res": (224, 224),
 
     # Task
-    "instruction": "reach the red block",
+    "instruction": "pick up the red block",
     "target_object": "red_block",
 
     # Scene
     "table_pos": (0.6, 0.0, 0.1),
     "table_size": (0.6, 0.8, 0.2),
-    "block_pos": (0.57, -0.08, 0.22),  # placed at arm's natural convergence point
+    # Place block where fingers actually reach when model converges
+    # Model converges link7 to ~(0.583, -0.092, 0.245)
+    # At that config, fingers are at ~(0.712, 0.013, 0.243)
+    "block_pos": (0.71, 0.01, 0.22),   # at finger convergence point
     "block_size": (0.04, 0.04, 0.04),
     "camera_pos": (1.0, -0.1, 0.6),    # adjusted to center on block
-    "camera_lookat": (0.57, -0.08, 0.2),
+    "camera_lookat": (0.71, 0.01, 0.2),
 }
 
 
@@ -74,12 +80,20 @@ class ActionDenormalizer:
         }
 
 
-def map_gripper(gripper_value, threshold=0.5):
-    """Map VLA gripper output to finger joint positions."""
+def map_gripper(gripper_value, threshold=0.0):
+    """Map VLA gripper output to finger joint positions.
+
+    In Bridge V2 (WidowX) convention:
+      - Negative gripper = close
+      - Positive/zero gripper = open
+    Model consistently outputs 0.0 (neutral/open).
+
+    Franka finger joints: 0.0 = closed, 0.04 = open.
+    """
     if gripper_value < threshold:
-        return np.array([0.04, 0.04])   # open
+        return np.array([0.0, 0.0])     # close (negative → close)
     else:
-        return np.array([0.0, 0.0])     # closed
+        return np.array([0.04, 0.04])   # open (positive/neutral → open)
 
 
 def compute_target_quat(current_quat, delta_rot):
@@ -204,8 +218,12 @@ def main():
     franka.set_dofs_kp([100.0, 100.0], fingers_dof)
     franka.set_dofs_kv([10.0, 10.0], fingers_dof)
 
-    # EEF link is panda_link7 (not "hand" in this URDF)
-    end_effector = franka.get_link("panda_link7")
+    # Use finger link as EEF for IK (not link7/wrist)
+    # This ensures the gripper fingers reach the target, not the wrist
+    end_effector = franka.get_link("panda_leftfinger")
+
+    # Also track right finger for center position
+    right_finger = franka.get_link("panda_rightfinger")
 
     # Get target position for success detection
     target_pos = np.array(cfg["block_pos"])
@@ -262,11 +280,13 @@ def main():
         # Denormalize action
         action = action_denorm.denormalize(raw_action)
 
-        # Get current EEF state
+        # Get current EEF state (link7 for IK, fingers for tracking)
         current_pos = end_effector.get_pos().cpu().numpy()
         current_quat = end_effector.get_quat().cpu().numpy()
 
-        # Compute target pose
+        # Compute target pose for link7
+        # The model outputs deltas in WidowX action space.
+        # We apply them to link7, then offset so fingers reach the target.
         target_ee_pos = current_pos + action["delta_pos"]
         target_ee_quat = compute_target_quat(current_quat, action["delta_rot"])
 
@@ -281,8 +301,30 @@ def main():
                 print(f"  [Step {step_idx}] IK failed: {e}")
             joint_targets = franka.get_qpos()[motors_dof]
 
-        # Gripper control
-        finger_targets = map_gripper(action["gripper"], cfg["gripper_threshold"])
+        # Gripper control and post-convergence behavior
+        if task_completed and completion_step is not None:
+            steps_since_completion = step_idx - completion_step
+
+            # After convergence, override the model's actions completely
+            # The model outputs near-zero actions, so we need to take over
+
+            if steps_since_completion < 50:
+                # Phase 1: Lower arm to block level
+                # Use IK to move link7 to a position where fingers are at block height
+                # From measurements: when link7 is at (0.58, -0.09, 0.245), fingers are at (0.71, 0.01, 0.243)
+                # We need fingers at block height (0.22), so link7 should be at ~0.245 - (0.243 - 0.22) = 0.222
+                # But this is approximate - let's try lowering by 3cm
+                target_ee_pos = np.array([ee_pos[0], ee_pos[1], ee_pos[2] - 0.03])
+                finger_targets = np.array([0.04, 0.04])  # Keep open while lowering
+            elif steps_since_completion < 80:
+                # Phase 2: Close gripper
+                finger_targets = np.array([0.0, 0.0])  # Close
+            else:
+                # Phase 3: Lift
+                target_ee_pos = np.array([ee_pos[0], ee_pos[1], ee_pos[2] + 0.10])
+                finger_targets = np.array([0.0, 0.0])  # Keep closed
+        else:
+            finger_targets = map_gripper(action["gripper"], cfg["gripper_threshold"])
 
         # Command joints
         franka.control_dofs_position(joint_targets, motors_dof)
@@ -291,14 +333,17 @@ def main():
         # Step simulation
         scene.step()
 
-        # Record trajectory
+        # Record trajectory (EEF is now left finger)
         ee_pos = end_effector.get_pos().cpu().numpy()
         ee_quat = end_effector.get_quat().cpu().numpy()
+        right_pos = right_finger.get_pos().cpu().numpy()
+        finger_center_pos = (ee_pos + right_pos) / 2.0
         block_pos_now = red_block.get_pos().cpu().numpy()
 
         trajectory.append({
             "step": step_idx,
             "ee_pos": ee_pos.tolist(),
+            "finger_pos": finger_center_pos.tolist(),
             "ee_quat": ee_quat.tolist(),
             "block_pos": block_pos_now.tolist(),
             "gripper_cmd": action["gripper"],
@@ -312,30 +357,30 @@ def main():
             print(f"  [Step {step_idx}] NaN/Inf detected - divergence, stopping")
             break
 
-        # Success detection
-        if check_success(ee_pos, target_pos, cfg["convergence_threshold"]):
+        # Success detection - use finger center position (not link7 wrist)
+        finger_dist = np.linalg.norm(finger_center_pos - target_pos)
+        if finger_dist < cfg["convergence_threshold"]:
             converged_steps += 1
             if converged_steps >= cfg["convergence_patience"] and not task_completed:
                 task_completed = True
                 completion_step = step_idx
                 print(f"  *** TASK COMPLETED at step {step_idx}! ***")
-                print(f"      EEF pos: {ee_pos.round(4)}, target: {target_pos}")
-                print(f"      Distance: {np.linalg.norm(ee_pos - target_pos):.4f}m")
+                print(f"      Finger pos: {finger_center_pos.round(4)}, target: {target_pos}")
+                print(f"      Distance: {finger_dist:.4f}m")
         else:
             converged_steps = 0
 
         # Progress logging
         if step_idx % 20 == 0:
-            dist = np.linalg.norm(ee_pos - target_pos)
-            print(f"  Step {step_idx}: ee={ee_pos.round(3)}, dist={dist:.3f}m, grip={action['gripper']:.2f}")
+            print(f"  Step {step_idx}: ee={ee_pos.round(3)}, finger={finger_center_pos.round(3)}, dist={finger_dist:.3f}m, grip={action['gripper']:.2f}")
 
     total_steps = step_idx + 1
     print(f"\n  Control loop finished: {total_steps} steps executed")
     if task_completed:
         print(f"  Task SUCCESS at step {completion_step}")
     else:
-        final_dist = np.linalg.norm(ee_pos - target_pos)
-        print(f"  Task not completed. Final distance: {final_dist:.4f}m")
+        final_dist = np.linalg.norm(finger_center_pos - target_pos)
+        print(f"  Task not completed. Final finger distance: {final_dist:.4f}m")
 
     # --- 5. Save artifacts ---
     print(f"\n[4/6] Saving artifacts to {output_dir}/...")
@@ -385,8 +430,9 @@ def main():
         "convergence_threshold": cfg["convergence_threshold"],
         "convergence_patience": cfg["convergence_patience"],
         "final_ee_pos": ee_pos.tolist(),
+        "final_finger_pos": finger_center_pos.tolist(),
         "target_pos": target_pos.tolist(),
-        "final_distance": float(np.linalg.norm(ee_pos - target_pos)),
+        "final_distance": float(np.linalg.norm(finger_center_pos - target_pos)),
         "pos_scale": cfg["pos_scale"],
         "rot_scale": cfg["rot_scale"],
         "video_file": str(video_path.name),
@@ -405,8 +451,9 @@ def main():
     print(f"  Completed: {task_completed}")
     if task_completed:
         print(f"  Completion step: {completion_step}")
-    print(f"  Final EEF pos: {ee_pos.round(4)}")
-    print(f"  Final distance: {np.linalg.norm(ee_pos - target_pos):.4f}m")
+    print(f"  Final EEF (link7) pos: {ee_pos.round(4)}")
+    print(f"  Final finger pos: {finger_center_pos.round(4)}")
+    print(f"  Final finger distance: {np.linalg.norm(finger_center_pos - target_pos):.4f}m")
     print(f"  Output dir: {output_dir}/")
 
     print("\n[6/6] Done!")

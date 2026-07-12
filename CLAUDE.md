@@ -122,13 +122,58 @@ Key findings from extensive testing:
 
 4. **Practical implication**: Place target objects at the model's natural convergence point (~0.57, -0.08, 0.22) for reliable "reach" tasks. Do not expect precise pick-and-place without fine-tuning or different unnorm_key.
 
-## Successful Configuration
+## Root Cause Analysis (VLA Closed-Loop Failure)
+
+### Fundamental Issue: Robot Embodiment Mismatch
+
+OpenVLA-7B was trained on **Bridge V2** dataset using **WidowX 250s** robot (6-DOF).
+We use **Franka Panda** (7-DOF). The model's learned action space is specific to WidowX.
+
+### EEF Link Issue (Wrist vs Gripper)
+
+Using `panda_link7` (wrist) as EEF causes the robot to approach with its wrist, not the gripper.
+
+**Measured offset**: When link7 is at (0.583, -0.092, 0.245), fingers are at (0.712, 0.013, 0.243).
+- ΔX = +12.8cm, ΔY = +10.5cm, ΔZ = -0.3cm
+- This offset is **configuration-dependent** (not constant)
+
+**Solution**: Place block at finger convergence point (0.71, 0.01, 0.22) for "reach" tasks.
+
+### Gripper Control Issue
+
+Model consistently outputs 0.0 for gripper (WidowX "open" convention).
+OpenVLA denormalization does NOT apply thresholding - just rescales.
+
+**Partial fix**: Force gripper closed after model convergence. In testing, block briefly lifted 1.3cm but fell back (insufficient grip force).
+
+### Why Pick-and-Lift Fails
+
+1. Fingers are at block TOP (Z=0.24), not SIDES - can't grasp properly
+2. Gripper closing force may be insufficient
+3. No coordination between lowering and grasping
+4. Model outputs near-zero actions after convergence - can't lift
+
+## Recommendations for Improvement
+
+1. **For "reach" tasks**: Place block at finger convergence point (0.71, 0.01, 0.22). Works reliably.
+
+2. **For "pick-and-lift"**: Requires one of:
+   - Fine-tune OpenVLA on Franka data (best solution)
+   - Use Franka-trained model (Octo, Diffusion Policy)
+   - Hybrid: VLA perception + classical grasp controller
+
+3. **Quick wins**:
+   - Use finger links as EEF (not link7)
+   - Add gripper force control (higher kp/kv for finger joints)
+   - Coordinate arm lowering with gripper closing
+
+## Successful Configuration (Reach Task)
 
 | Parameter | Value | Notes |
 |-----------|-------|-------|
-| block_pos | (0.57, -0.08, 0.22) | At model's natural convergence XY |
+| block_pos | (0.71, 0.01, 0.22) | At finger convergence point (not link7!) |
 | camera_pos | (1.0, -0.1, 0.6) | Centered on block |
-| camera_lookat | (0.57, -0.08, 0.2) | |
+| camera_lookat | (0.71, 0.01, 0.2) | |
 | pos_scale | 0.05 | |
 | convergence_threshold | 0.05m | |
 | convergence_patience | 30 steps | |

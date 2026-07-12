@@ -42,12 +42,20 @@ class ActionDenormalizer:
         }
 
 
-def map_gripper(gripper_value, threshold=0.5):
-    """Map VLA gripper output to finger joint positions."""
+def map_gripper(gripper_value, threshold=0.0):
+    """Map VLA gripper output to finger joint positions.
+
+    In Bridge V2 (WidowX) convention:
+      - Negative gripper = close
+      - Positive/zero gripper = open
+    Model consistently outputs 0.0 (neutral/open).
+
+    Franka finger joints: 0.0 = closed, 0.04 = open.
+    """
     if gripper_value < threshold:
-        return np.array([0.04, 0.04])   # open
+        return np.array([0.0, 0.0])     # close (negative → close)
     else:
-        return np.array([0.0, 0.0])     # closed
+        return np.array([0.04, 0.04])   # open (positive/neutral → open)
 
 
 def compute_target_quat(current_quat, delta_rot):
@@ -110,6 +118,10 @@ def run_single_scene(model, processor, config, output_dir, max_steps=1000):
     target_z_init = env["target_z_init"]
     motors_dof = env["motors_dof"]
     fingers_dof = env["fingers_dof"]
+
+    # Finger links for gripper tip position tracking
+    left_finger = franka.get_link("panda_leftfinger")
+    right_finger = franka.get_link("panda_rightfinger")
 
     # --- 2. 初始化动作反归一化器 ---
     action_denorm = ActionDenormalizer(
@@ -184,13 +196,17 @@ def run_single_scene(model, processor, config, output_dir, max_steps=1000):
         # 物理仿真步进
         scene.step()
 
-        # 记录轨迹
+        # 记录轨迹 (use finger center for accurate position tracking)
         ee_pos = end_effector.get_pos().cpu().numpy()
+        left_pos = left_finger.get_pos().cpu().numpy()
+        right_pos = right_finger.get_pos().cpu().numpy()
+        finger_center_pos = (left_pos + right_pos) / 2.0
         block_pos_now = target_entity.get_pos().cpu().numpy()
 
         trajectory.append({
             "step": step_idx,
             "ee_pos": ee_pos.tolist(),
+            "finger_pos": finger_center_pos.tolist(),
             "block_pos": block_pos_now.tolist(),
             "gripper_cmd": action["gripper"],
         })
@@ -216,7 +232,7 @@ def run_single_scene(model, processor, config, output_dir, max_steps=1000):
         # 进度日志
         if step_idx % 50 == 0:
             print(f"  Step {step_idx}: target_z={block_pos_now[2]:.4f}, "
-                  f"ee={ee_pos.round(3)}, grip={action['gripper']:.2f}")
+                  f"finger={finger_center_pos.round(3)}, grip={action['gripper']:.2f}")
 
     total_steps = step_idx + 1
 
