@@ -29,8 +29,8 @@ DEFAULT_CONFIG = {
     "sim_dt": 0.01,
     "max_steps": 300,
 
-    # Action denormalization - increase pos_scale for faster movement
-    "pos_scale": 0.1,
+    # Action denormalization - fine-tuned for mcx-card model
+    "pos_scale": 0.03,
     "rot_scale": 0.1,
     "pos_clip": (-0.1, 0.1),
     "rot_clip": (-0.2, 0.2),
@@ -42,14 +42,15 @@ DEFAULT_CONFIG = {
     # Task - MUST match fine-tuning instruction
     "instruction": "Pick up the blue block and place it on the target",
 
-    # Scene - camera positioned to match Isaac Sim training perspective
-    # Isaac Sim typical: camera looking down at ~45 degrees from front-right
+    # Scene - tuned based on V3 run #1 trajectory analysis
+    # Block at model convergence point (finger reached ~0.72, 0.01, 0.22)
+    # Camera: Isaac Sim uses front-facing ~30deg elevated, workspace centered
     "table_pos": (0.6, 0.0, 0.1),
     "table_size": (0.6, 0.8, 0.2),
-    "block_pos": (0.5, 0.0, 0.22),
+    "block_pos": (0.72, 0.01, 0.22),
     "block_size": (0.04, 0.04, 0.04),
-    "camera_pos": (0.8, -0.5, 0.8),
-    "camera_lookat": (0.5, 0.0, 0.15),
+    "camera_pos": (1.0, 0.0, 0.5),
+    "camera_lookat": (0.72, 0.01, 0.15),
 
     # Success detection
     "lift_threshold": 0.05,  # meters
