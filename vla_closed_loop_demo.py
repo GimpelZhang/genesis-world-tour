@@ -81,17 +81,57 @@ class ActionDenormalizer:
         }
 
 
-def map_gripper(gripper_value):
-    """Map VLA gripper output to Franka finger joint positions.
+class GripperController:
+    """Deterministic gripper state machine.
 
-    Franka finger joints: 0.0 = closed, 0.04 = open.
-    Model outputs: 1.0 = close gripper, 0.0 = open gripper (bridge_orig convention).
+    Bypasses model's unreliable gripper output:
+    - APPROACH: gripper open (0.04)
+    - GRASP: when finger < grasp_dist for grasp_patience steps, close gripper (0.0)
+    - HOLD: keep closed for hold_steps
+    - LIFT: after hold, keep closed (arm should be lifting by then)
     """
-    # Model outputs 1.0 = close, 0.0 = open
-    # Franka: 0.0 = closed, 0.04 = open
-    # So: 1.0 -> 0.0 (closed), 0.0 -> 0.04 (open)
-    finger_pos = (1.0 - np.clip(gripper_value, 0.0, 1.0)) * 0.04
-    return np.array([finger_pos, finger_pos])
+
+    APPROACH = 0
+    GRASP = 1
+    HOLD = 2
+
+    def __init__(self, grasp_dist=0.06, grasp_patience=5, hold_steps=80):
+        self.grasp_dist = grasp_dist
+        self.grasp_patience = grasp_patience
+        self.hold_steps = hold_steps
+        self.state = self.APPROACH
+        self.close_counter = 0
+        self.hold_counter = 0
+
+    def update(self, gripper_value, finger_dist_to_block, action_magnitude=None):
+        """Update gripper state.
+
+        Args:
+            gripper_value: ignored (we use deterministic logic)
+            finger_dist_to_block: distance from finger center to block (meters)
+            action_magnitude: ignored
+
+        Returns:
+            np.ndarray: finger joint positions [left, right]
+        """
+        if self.state == self.APPROACH:
+            if finger_dist_to_block < self.grasp_dist:
+                self.close_counter += 1
+                if self.close_counter >= self.grasp_patience:
+                    self.state = self.GRASP
+                    self.hold_counter = 0
+            else:
+                self.close_counter = 0
+            return np.array([0.04, 0.04])  # open
+
+        elif self.state == self.GRASP:
+            self.hold_counter += 1
+            if self.hold_counter >= self.hold_steps:
+                self.state = self.HOLD
+            return np.array([0.0, 0.0])  # closed
+
+        else:  # HOLD
+            return np.array([0.0, 0.0])  # stay closed
 
 
 def compute_target_quat(current_quat, delta_rot):
@@ -222,8 +262,15 @@ def main():
 
     franka.set_dofs_kp(np.array([4500, 4500, 3500, 3500, 2000, 2000, 2000]), motors_dof)
     franka.set_dofs_kv(np.array([450, 450, 350, 350, 200, 200, 200]), motors_dof)
-    franka.set_dofs_kp([100.0, 100.0], fingers_dof)
-    franka.set_dofs_kv([10.0, 10.0], fingers_dof)
+    # Gripper: high gains for firm grasp (was kp=100, kv=10 — too weak)
+    franka.set_dofs_kp([2000.0, 2000.0], fingers_dof)
+    franka.set_dofs_kv([200.0, 200.0], fingers_dof)
+    # Force range for fingers
+    franka.set_dofs_force_range(
+        np.array([-20.0, -20.0]),
+        np.array([20.0, 20.0]),
+        fingers_dof,
+    )
 
     # EEF links
     end_effector = franka.get_link("panda_link7")
@@ -232,6 +279,9 @@ def main():
 
     # Initial positions for success detection
     block_pos_init = np.array(cfg["block_pos"])
+
+    # Gripper controller with heuristic grasp detection
+    gripper_ctrl = GripperController(grasp_dist=0.06, grasp_patience=5, hold_steps=80)
 
     print(f"  Franka DOFs: {franka.n_dofs}")
     print(f"  EEF initial pos: {end_effector.get_pos().cpu().numpy().round(3)}")
@@ -250,6 +300,8 @@ def main():
     raw_actions = []
     task_success = False
     success_step = None
+    # Track previous finger center for gripper hysteresis
+    prev_finger_center = (left_finger.get_pos().cpu().numpy() + right_finger.get_pos().cpu().numpy()) / 2.0
 
     for step_idx in range(cfg["max_steps"]):
         # Render observation
@@ -312,8 +364,10 @@ def main():
                 print(f"  [Step {step_idx}] IK failed: {e}")
             joint_targets = franka.get_qpos()[motors_dof]
 
-        # Gripper control
-        finger_targets = map_gripper(gripper_val)
+        # Gripper control with heuristic grasp detection
+        finger_dist = np.linalg.norm(prev_finger_center - block_pos_init)
+        action_mag = np.linalg.norm(delta_pos)
+        finger_targets = gripper_ctrl.update(gripper_val, finger_dist, action_mag)
 
         # Command joints
         franka.control_dofs_position(joint_targets, motors_dof)
@@ -328,6 +382,7 @@ def main():
         right_pos = right_finger.get_pos().cpu().numpy()
         finger_center = (left_pos + right_pos) / 2.0
         block_pos_now = blue_block.get_pos().cpu().numpy()
+        prev_finger_center = finger_center
 
         trajectory.append({
             "step": step_idx,
