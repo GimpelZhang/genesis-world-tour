@@ -4,8 +4,13 @@
 
 End-to-end VLA (Vision-Language-Action) model closed-loop simulation using **OpenVLA-mcx-card** (Franka fine-tuned) + **Genesis World** on a headless cloud server. The robot (Franka Panda) receives camera images, runs VLA inference, and executes actions in physics simulation.
 
-**Branch**: `feature-stage2`
-**Status**: Stage 2 complete — 3-scene batch evaluation finished, 0/3 success (spatial bias: model converges ~27-35cm from block)
+**Branch**: `feature-stage3` (Stage 3 = `a6c2b88`; Stage 1/2 merged earlier)
+**Status**:
+- Stage 1 (single-scene reach demo) - functional.
+- Stage 2 (3-scene VLA batch eval) - complete, 0/3 success (spatial bias: model converges ~27-35cm from block).
+- Stage 3 (Go2 PPO, 2048 envs × 100 iters) - complete. Reward −0.179 -> +13.24; epoch 0/50/100 MP4s delivered.
+
+> Stage 3 is a separate RL track (Unitree Go2 quadruped, no VLA). It lives entirely under `stage3/` and must NOT affect Stage 1/2.
 
 ## Environment
 
@@ -37,6 +42,18 @@ python batch_eval_vla.py --output_dir stage2_eval --steps 1000
 # Single scene: --scenes eval_scene_2_with_distractor
 ```
 
+### Stage 3: Go2 quadruped PPO training (RL, no VLA)
+```bash
+cd stage3
+python verify_stage3.py          # verification gate (checks MP4s + TB reward)
+python run_orchestrator.py       # 5-phase pipeline (0->50->100 train + 3 eval MP4s)
+python run_orchestrator.py --dry-run   # print commands only
+# Background conda wrapper (background bash tasks don't inherit profile):
+bash run_in_env.sh <script> [args]
+# VRAM scaling probe before changing num_envs:
+bash gradient_test.sh
+```
+
 ## Code Structure
 
 ```
@@ -49,6 +66,17 @@ stage2_eval/                     # Stage 2 output directory
   eval_scene_2_with_distractor/  # Scene 2: red target + green distractor
   eval_scene_3_visual_perturbation/ # Scene 3: camera shift + dim light
   eval_summary.json              # Structured evaluation report
+stage3/                          # Stage 3: Go2 PPO (RL track, isolated from VLA code)
+  go2_env.py                     # Vendored Go2Env + camera_cfg support (pre-build camera)
+  go2_train.py                   # get_cfgs()/get_train_cfg() (vendored, unmodified)
+  train_subprocess.py            # PPO trainer w/ resume + canonical save (absolute --max_iterations)
+  eval_subprocess.py             # Headless MP4 recorder (Nyx camera)
+  run_orchestrator.py            # 5-phase scheduler (epoch 0/50/100)
+  verify_stage3.py               # Verification gate (ffprobe + TensorBoard reward)
+  run_in_env.sh                  # conda+genesis wrapper for background bash tasks
+  gradient_test.sh               # VRAM scaling probe (256/512/1024/2048 envs)
+  logs/go2-walking/              # CHECKPOINTS + cfgs.pkl + TB events (gitignored)
+  rl_visualizations/             # epoch 0/50/100 MP4s (gitignored)
 ```
 
 ## Critical API Gotchas (genesis-world 1.2.2)
@@ -109,6 +137,19 @@ if isinstance(raw_action, torch.Tensor):
 else:
     raw_action = np.array(raw_action, dtype=np.float32)
 ```
+
+### 6. Stage 3 / Go2 RL Gotchas (rsl-rl-lib 5.0.1 + genesis 1.2.2)
+
+Verified during Stage 3 execution. See `Complete_Stage_3.md` §3-§9 for full pitfall log.
+
+- **rsl-rl uses 0-BASED iteration indexing**: `runner.learn(num_learning_iterations=N)` runs `for it in range(start_it, start_it+N)` -> final autosave is `model_{start_it+N-1}.pt`, NOT `model_{start_it+N}.pt`. To get a canonical `model_100.pt`, set `runner.current_learning_iteration = max_iterations` then `runner.save(path)` explicitly after `learn()`.
+- **`OnPolicyRunner.load(path)` returns `loaded_dict["infos"]`** (None), NOT the model dict. Read `iter` directly: `d = torch.load(ckpt, weights_only=False, map_location=device); loaded_iter = int(d.get("iter",0))`.
+- **Resume uses ABSOLUTE target**: `--max_iterations 100 --resume` computes `delta = max_iterations - loaded_iter` internally. Do NOT pass delta.
+- **Camera must be added BEFORE `scene.build()`**: `Scene.add_camera` is `@gs.assert_unbuilt`. `Go2Env.__init__` calls `scene.build()` internally, so pass `camera_cfg=...` into the constructor (added in `go2_env.py`); `env.scene.add_camera()` post-build raises "Scene is already built".
+- **`Camera.render(rgb=True)` returns a 4-tuple `(rgb, depth, seg, normal)`**, not an ndarray. Unpack: `frame = cam.render(rgb=True); frame = frame[0] if isinstance(frame, tuple) else frame`.
+- **Inference policy wants the FULL TensorDict**: `action = policy(obs)`, NOT `policy(obs["policy"])` (`MLPModel.get_latent` indexes obs by group name itself).
+- **ffprobe reports `mp4v` fourcc as `mpeg4`**: codec whitelist must include both `mp4v` and `mpeg4`.
+- **Background bash tasks don't inherit conda/profile**: source conda + genesis env inline, or use `run_in_env.sh`.
 
 ## VLA Model Behavior
 
@@ -211,6 +252,24 @@ OpenVLA denormalization does NOT apply thresholding - just rescales.
 
 **Stage 2 API Discovery**: Genesis lighting API uses `gs.options.VisOptions(ambient_light=(R,G,B), lights=[DirectionalLight(...)])` passed to `gs.Scene(vis_options=...)`.
 
+## Stage 3 Results (Go2 PPO, 2048 envs × 100 iters)
+
+| Metric | Value |
+|--------|-------|
+| num_envs / iters | 2048 × 100 (massively-parallel PPO) |
+| Throughput | 151,839 steps/sec @ 2048 envs (no OOM on 40GB A800) |
+| mean_reward | −0.179 (epoch 0) -> +13.24 (epoch 100) |
+| episode_length | 19 (epoch 0) -> 997 (epoch 100) |
+| Checkpoints | `model_0.pt`, `model_50.pt`, `model_100.pt` (canonical) |
+| MP4s | `eval_epoch_0_untrained.mp4`, `eval_epoch_50_mid.mp4`, `eval_epoch_100_final.mp4` (640×480, 400 frames, 8s, mpeg4) |
+| Verify gate | `verify_stage3.py` exit 0 (ffprobe + TB reward-improvement check) |
+
+**Key findings (Stage 3)**:
+1. **2048 envs fit 40GB A800** without fallback - verified via `gradient_test.sh` (256/512/1024/2048 all OK, VRAM steady ~40437 MiB).
+2. **Process isolation architecture**: each subprocess (`train_subprocess.py`/`eval_subprocess.py`) calls `gs.init(backend=gs.gpu)` independently for separate CUDA contexts; orchestrator drives them via `subprocess.run(cwd=stage3/, check=True)`.
+3. **5 real pitfalls in the plan's reference code** (off-by-one checkpoint naming, `load()` return type, camera-before-build, render tuple, inference obs) - all caught by smoke tests BEFORE the full run. Documented in `Complete_Stage_3.md`.
+4. **Stage 1/2 isolation**: Stage 3 source lives entirely under `stage3/`; Stage 1/2 scripts untouched and still compile.
+
 ## Documentation
 
 - `/mnt/genesis-world-tour-docs/Stage1_Plan_Detailed.md` — Original execution plan
@@ -219,8 +278,12 @@ OpenVLA denormalization does NOT apply thresholding - just rescales.
 - `/mnt/genesis-world-tour-docs/Stage2_Plan_Detailed.md` — Stage 2 detailed execution plan
 - `/mnt/genesis-world-tour-docs/Genesis_World_Interface.md` — VLA↔Genesis interface specification
 
-## Git History (feature-stage2)
+## Git History
 
 ```
-(feature-stage2 branch, based on master after feature-stage1 merge)
+feature-stage3 branch (Stage 3 committed as a6c2b88)
+  a6c2b88 Stage 3: massively-parallel Go2 PPO (2048 envs x 100 iters) + epoch 0/50/100 MP4
+  579e43e Merge feature-stage2: Stage 2 batch evaluation (openvla-mcx-card)
+  26d7289 Stage 2: rewrite scene_factory + batch_eval for openvla-mcx-card
+  (Stage 1 work merged earlier on master)
 ```
