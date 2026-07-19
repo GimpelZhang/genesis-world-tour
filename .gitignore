@@ -5,6 +5,11 @@ classical_*/
 hybrid_*/
 !stage1_eval/.gitkeep
 
+# Stage 3: track source .py, ignore large training artifacts (checkpoints, MP4, tfevents)
+stage3/logs/
+stage3/rl_visualizations/
+
+
 # Python
 __pycache__/
 *.pyc
