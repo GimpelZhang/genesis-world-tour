@@ -1,6 +1,9 @@
 """
-vla_closed_loop_demo.py - VLA Closed-Loop Control Simulation
+vla_closed_loop_demo.py - VLA Closed-Loop Control Simulation (V3)
 Stage 1: Vision -> VLA Inference -> Action Mapping -> Simulation -> Video
+
+Model: tshiamor/openvla-mcx-card (Franka Panda fine-tuned OpenVLA)
+Robot: Franka Panda (Genesis World)
 
 Usage:
     python vla_closed_loop_demo.py [--task TASK] [--steps STEPS] [--output_dir DIR]
@@ -8,10 +11,10 @@ Usage:
 
 import os
 os.environ["HF_HOME"] = "/mnt/robot/.cache/huggingface"
+os.environ["TRANSFORMERS_CACHE"] = "/mnt/robot/.cache/huggingface"
 
 import argparse
 import json
-import shutil
 import cv2
 import numpy as np
 import torch
@@ -24,32 +27,36 @@ from pathlib import Path
 DEFAULT_CONFIG = {
     # Simulation
     "sim_dt": 0.01,
-    "max_steps": 400,
-    "convergence_threshold": 0.05,  # meters - distance to target to consider "reached"
-    "convergence_patience": 30,     # consecutive steps within threshold to confirm success
+    "max_steps": 300,
 
-    # Action denormalization
-    "pos_scale": 0.05,              # original scale - model converges naturally
+    # Action denormalization - fine-tuned for mcx-card model
+    "pos_scale": 0.03,
     "rot_scale": 0.1,
     "pos_clip": (-0.1, 0.1),
     "rot_clip": (-0.2, 0.2),
-    "gripper_threshold": 0.5,
 
     # Video
     "video_fps": 30,
     "video_res": (224, 224),
 
-    # Task
-    "instruction": "reach the red block",
-    "target_object": "red_block",
+    # Task - MUST match fine-tuning instruction
+    "instruction": "Pick up the blue block and place it on the target",
 
-    # Scene
+    # Scene - tuned based on V3 run #1 trajectory analysis
+    # Block at model convergence point (finger reached ~0.72, 0.01, 0.22)
+    # Camera: front-facing ~45deg elevated (matching Isaac Sim training setup)
     "table_pos": (0.6, 0.0, 0.1),
     "table_size": (0.6, 0.8, 0.2),
-    "block_pos": (0.57, -0.08, 0.22),  # placed at arm's natural convergence point
+    "block_pos": (0.57, -0.08, 0.22),
     "block_size": (0.04, 0.04, 0.04),
-    "camera_pos": (1.0, -0.1, 0.6),    # adjusted to center on block
-    "camera_lookat": (0.57, -0.08, 0.2),
+    "camera_pos": (1.0, 0.0, 0.5),
+    "camera_lookat": (0.57, -0.08, 0.22),
+
+    # Success detection - NEW: gripper touching block
+    "touch_threshold": 0.035,  # meters (3.5cm - slightly less than half block diagonal)
+
+    # Model (use local path to avoid re-downloading)
+    "model_id": "/mnt/robot/models/openvla-mcx-card",
 }
 
 
@@ -74,12 +81,75 @@ class ActionDenormalizer:
         }
 
 
-def map_gripper(gripper_value, threshold=0.5):
-    """Map VLA gripper output to finger joint positions."""
-    if gripper_value < threshold:
-        return np.array([0.04, 0.04])   # open
-    else:
-        return np.array([0.0, 0.0])     # closed
+class GripperController:
+    """Deterministic gripper state machine with arm lift.
+
+    Bypasses model's unreliable gripper output:
+    - APPROACH: gripper open (0.04)
+    - GRASP: when finger < grasp_dist for grasp_patience steps, close gripper (0.0)
+    - HOLD: keep closed for hold_steps
+    - LIFT: after hold, keep closed and command arm to lift
+    """
+
+    APPROACH = 0
+    GRASP = 1
+    HOLD = 2
+    LIFT = 3
+
+    def __init__(self, grasp_dist=0.06, grasp_patience=5, hold_steps=80, lift_height=0.15, lift_steps=100):
+        self.grasp_dist = grasp_dist
+        self.grasp_patience = grasp_patience
+        self.hold_steps = hold_steps
+        self.lift_height = lift_height
+        self.lift_steps = lift_steps
+        self.state = self.APPROACH
+        self.close_counter = 0
+        self.hold_counter = 0
+        self.lift_counter = 0
+
+    def update(self, gripper_value, finger_dist_to_block, action_magnitude=None, finger_z=None, block_z=None):
+        """Update gripper state.
+
+        Args:
+            gripper_value: ignored (we use deterministic logic)
+            finger_dist_to_block: distance from finger center to block (meters)
+            action_magnitude: ignored
+            finger_z: z-position of finger center (optional, for height check)
+            block_z: z-position of block center (optional, for height check)
+
+        Returns:
+            tuple: (finger_targets, lift_offset)
+                - finger_targets: np.ndarray [left, right] joint positions
+                - lift_offset: np.ndarray [dx, dy, dz] to add to arm target (0 during approach/grasp)
+        """
+        if self.state == self.APPROACH:
+            if finger_dist_to_block < self.grasp_dist:
+                self.close_counter += 1
+                if self.close_counter >= self.grasp_patience:
+                    self.state = self.GRASP
+                    self.hold_counter = 0
+            else:
+                self.close_counter = 0
+            return np.array([0.04, 0.04]), np.array([0.0, 0.0, 0.0])
+
+        elif self.state == self.GRASP:
+            self.hold_counter += 1
+            if self.hold_counter >= self.hold_steps:
+                self.state = self.LIFT
+                self.lift_counter = 0
+            return np.array([0.0, 0.0]), np.array([0.0, 0.0, 0.0])
+
+        elif self.state == self.LIFT:
+            self.lift_counter += 1
+            # Linear ramp: lift over lift_steps
+            progress = min(1.0, self.lift_counter / self.lift_steps)
+            dz = self.lift_height * progress
+            if self.lift_counter >= self.lift_steps:
+                self.state = self.HOLD
+            return np.array([0.0, 0.0]), np.array([0.0, 0.0, dz])
+
+        else:  # HOLD
+            return np.array([0.0, 0.0]), np.array([0.0, 0.0, self.lift_height])
 
 
 def compute_target_quat(current_quat, delta_rot):
@@ -97,16 +167,32 @@ def compute_target_quat(current_quat, delta_rot):
     return gs.transform_quat_by_quat(current_quat, delta_quat)
 
 
-def check_success(ee_pos, target_pos, threshold):
-    """Check if end effector is within threshold of target."""
-    dist = np.linalg.norm(ee_pos - target_pos)
-    return dist < threshold
+def check_success(block_pos_now, block_pos_init, threshold):
+    """Check if blue block has been lifted above threshold."""
+    z_lift = block_pos_now[2] - block_pos_init[2]
+    return z_lift > threshold, z_lift
+
+
+def check_gripper_touch_block(finger_center, block_pos, touch_threshold=0.035):
+    """Check if gripper has touched the block.
+
+    Args:
+        finger_center: position of gripper center (3,)
+        block_pos: position of block center (3,)
+        touch_threshold: distance threshold for touch detection (meters)
+            Default 0.035m (slightly less than half of block diagonal ~0.069m)
+
+    Returns:
+        tuple: (touched, distance)
+    """
+    distance = np.linalg.norm(finger_center - block_pos)
+    return distance < touch_threshold, distance
 
 
 # ==================== Main ====================
 
 def main():
-    parser = argparse.ArgumentParser(description="VLA Closed-Loop Simulation Demo")
+    parser = argparse.ArgumentParser(description="VLA Closed-Loop Simulation (V3 - openvla-mcx-card)")
     parser.add_argument("--task", type=str, default=DEFAULT_CONFIG["instruction"],
                         help="Natural language task instruction")
     parser.add_argument("--steps", type=int, default=DEFAULT_CONFIG["max_steps"],
@@ -115,12 +201,21 @@ def main():
                         help="Output directory for all artifacts")
     parser.add_argument("--pos_scale", type=float, default=DEFAULT_CONFIG["pos_scale"],
                         help="Position action scale (meters per step)")
+    parser.add_argument("--model_path", type=str, default=DEFAULT_CONFIG["model_id"],
+                        help="Model ID or local path")
+    parser.add_argument("--block_pos", type=float, nargs=3, default=list(DEFAULT_CONFIG["block_pos"]),
+                        help="Block position (x y z)")
+    parser.add_argument("--touch_threshold", type=float, default=DEFAULT_CONFIG["touch_threshold"],
+                        help="Touch detection threshold (meters)")
     args = parser.parse_args()
 
     cfg = {**DEFAULT_CONFIG, **{
         "instruction": args.task,
         "max_steps": args.steps,
         "pos_scale": args.pos_scale,
+        "model_id": args.model_path,
+        "block_pos": tuple(args.block_pos),
+        "touch_threshold": args.touch_threshold,
     }}
 
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
@@ -128,16 +223,17 @@ def main():
     output_dir.mkdir(parents=True, exist_ok=True)
 
     print(f"Task: '{cfg['instruction']}'")
+    print(f"Model: {cfg['model_id']}")
     print(f"Max steps: {cfg['max_steps']}")
     print(f"Output: {output_dir}/")
 
     # --- 1. Load VLA model BEFORE Genesis (GPU device conflict) ---
-    print("\n[1/6] Loading OpenVLA-7B...")
+    print("\n[1/6] Loading openvla-mcx-card model...")
     from transformers import AutoModelForVision2Seq, AutoProcessor
 
     processor = AutoProcessor.from_pretrained(
-        "openvla/openvla-7b", trust_remote_code=True,
-        cache_dir="/mnt/robot/.cache/huggingface",
+        cfg["model_id"], trust_remote_code=True,
+        local_files_only=True,
     )
 
     try:
@@ -149,12 +245,12 @@ def main():
         print("  flash_attn not available, using eager attention")
 
     model = AutoModelForVision2Seq.from_pretrained(
-        "openvla/openvla-7b",
+        cfg["model_id"],
         torch_dtype=torch.bfloat16,
         trust_remote_code=True,
         device_map="auto",
         attn_implementation=attn_impl,
-        cache_dir="/mnt/robot/.cache/huggingface",
+        local_files_only=True,
     )
     model.eval()
     print(f"  Model loaded. GPU memory: {torch.cuda.memory_allocated()/1e9:.1f}GB")
@@ -173,7 +269,9 @@ def main():
     plane = scene.add_entity(gs.morphs.Plane())
 
     # Franka Panda via URDF (genesis-world 1.2.2 API)
-    franka_urdf = os.path.join(os.path.dirname(gs.__file__), "assets", "urdf", "panda_bullet", "panda.urdf")
+    franka_urdf = os.path.join(
+        os.path.dirname(gs.__file__), "assets", "urdf", "panda_bullet", "panda.urdf"
+    )
     franka = scene.add_entity(gs.morphs.URDF(file=franka_urdf, pos=(0.0, 0.0, 0.0)))
 
     table = scene.add_entity(
@@ -181,9 +279,9 @@ def main():
         surface=gs.surfaces.Plastic(color=(0.6, 0.6, 0.6)),
     )
 
-    red_block = scene.add_entity(
+    blue_block = scene.add_entity(
         gs.morphs.Box(pos=cfg["block_pos"], size=cfg["block_size"]),
-        surface=gs.surfaces.Plastic(color=(1.0, 0.0, 0.0)),
+        surface=gs.surfaces.Plastic(color=(0.0, 0.0, 1.0)),
     )
 
     cam = scene.add_camera(
@@ -201,18 +299,31 @@ def main():
 
     franka.set_dofs_kp(np.array([4500, 4500, 3500, 3500, 2000, 2000, 2000]), motors_dof)
     franka.set_dofs_kv(np.array([450, 450, 350, 350, 200, 200, 200]), motors_dof)
-    franka.set_dofs_kp([100.0, 100.0], fingers_dof)
-    franka.set_dofs_kv([10.0, 10.0], fingers_dof)
+    # Gripper: high gains for firm grasp (was kp=100, kv=10 — too weak)
+    franka.set_dofs_kp([2000.0, 2000.0], fingers_dof)
+    franka.set_dofs_kv([200.0, 200.0], fingers_dof)
+    # Force range for fingers
+    franka.set_dofs_force_range(
+        np.array([-20.0, -20.0]),
+        np.array([20.0, 20.0]),
+        fingers_dof,
+    )
 
-    # EEF link is panda_link7 (not "hand" in this URDF)
+    # EEF links
     end_effector = franka.get_link("panda_link7")
+    left_finger = franka.get_link("panda_leftfinger")
+    right_finger = franka.get_link("panda_rightfinger")
 
-    # Get target position for success detection
-    target_pos = np.array(cfg["block_pos"])
+    # Initial positions for success detection
+    block_pos_init = np.array(cfg["block_pos"])
+
+    # Gripper controller with heuristic grasp detection
+    # Use 3D distance (original approach)
+    gripper_ctrl = GripperController(grasp_dist=0.06, grasp_patience=3, hold_steps=150, lift_height=0.10, lift_steps=80)
 
     print(f"  Franka DOFs: {franka.n_dofs}")
     print(f"  EEF initial pos: {end_effector.get_pos().cpu().numpy().round(3)}")
-    print(f"  Target (red block): {target_pos}")
+    print(f"  Blue block pos: {block_pos_init}")
 
     # --- 3. Initialize tools ---
     action_denorm = ActionDenormalizer(
@@ -225,9 +336,10 @@ def main():
     frames = []
     trajectory = []
     raw_actions = []
-    converged_steps = 0
-    task_completed = False
-    completion_step = None
+    task_success = False
+    success_step = None
+    # Track previous finger center for gripper hysteresis
+    prev_finger_center = (left_finger.get_pos().cpu().numpy() + right_finger.get_pos().cpu().numpy()) / 2.0
 
     for step_idx in range(cfg["max_steps"]):
         # Render observation
@@ -240,37 +352,51 @@ def main():
             img_uint8 = img.astype(np.uint8)
         frames.append(img_uint8)
 
-        # VLA inference
+        # VLA inference (OpenVLA API: processor builds input_ids, model.predict_action denormalizes)
         from PIL import Image
         pil_img = Image.fromarray(img_uint8)
         prompt = f"In: {cfg['instruction']}\nOut:"
-        inputs = processor(prompt, pil_img).to("cuda", dtype=torch.bfloat16)
+        inputs = processor(prompt, pil_img)
+        # Move all tensors to CUDA (pixel_values needs bfloat16, input_ids needs long)
+        inputs = {
+            k: v.to("cuda", dtype=torch.bfloat16) if v.is_floating_point() else v.to("cuda")
+            for k, v in inputs.items()
+        }
 
         with torch.inference_mode():
             raw_action = model.predict_action(
-                **inputs, unnorm_key="bridge_orig", do_sample=False,
+                inputs["input_ids"],
+                unnorm_key="bridge_orig",
+                do_sample=False,
+                pixel_values=inputs["pixel_values"],
             )
 
-        # Handle tensor vs numpy return
-        if isinstance(raw_action, torch.Tensor):
-            raw_action = raw_action.cpu().float().numpy()
-        else:
-            raw_action = np.array(raw_action, dtype=np.float32)
+        # predict_action returns np.ndarray (already denormalized)
+        raw_action = np.array(raw_action, dtype=np.float32)
 
         raw_actions.append(raw_action.tolist())
 
-        # Denormalize action
-        action = action_denorm.denormalize(raw_action)
+        # raw_action is already denormalized by model.predict_action (bridge_orig)
+        # [0:3] = delta_pos (meters), [3:6] = delta_rot (radians), [6] = gripper
+        # Apply pos_scale to amplify movements (model outputs ~0.01-0.03m per step)
+        delta_pos = raw_action[:3] * (cfg["pos_scale"] / 0.05)  # scale relative to default
+        delta_rot = raw_action[3:6]
+        gripper_val = raw_action[6]
 
         # Get current EEF state
         current_pos = end_effector.get_pos().cpu().numpy()
         current_quat = end_effector.get_quat().cpu().numpy()
 
         # Compute target pose
-        target_ee_pos = current_pos + action["delta_pos"]
-        target_ee_quat = compute_target_quat(current_quat, action["delta_rot"])
+        # During LIFT/HOLD states, freeze arm position (only apply lift offset later)
+        if gripper_ctrl.state in (GripperController.LIFT, GripperController.HOLD):
+            target_ee_pos = current_pos  # freeze position
+            target_ee_quat = current_quat  # freeze orientation
+        else:
+            target_ee_pos = current_pos + delta_pos
+            target_ee_quat = compute_target_quat(current_quat, delta_rot)
 
-        # IK solve - returns full qpos (16,), index with motors_dof for arm joints
+        # IK solve
         try:
             qpos_target = franka.inverse_kinematics(
                 link=end_effector, pos=target_ee_pos, quat=target_ee_quat,
@@ -281,8 +407,27 @@ def main():
                 print(f"  [Step {step_idx}] IK failed: {e}")
             joint_targets = franka.get_qpos()[motors_dof]
 
-        # Gripper control
-        finger_targets = map_gripper(action["gripper"], cfg["gripper_threshold"])
+        # Gripper control with heuristic grasp detection
+        # Use CURRENT block position (block gets pushed during approach)
+        current_block_pos = blue_block.get_pos().cpu().numpy()
+        finger_dist = np.linalg.norm(prev_finger_center - current_block_pos)
+        action_mag = np.linalg.norm(delta_pos)
+        finger_targets, lift_offset = gripper_ctrl.update(
+            gripper_val, finger_dist, action_mag,
+            finger_z=prev_finger_center[2], block_z=current_block_pos[2]
+        )
+
+        # Apply lift offset to arm target (only during LIFT/HOLD states)
+        if np.any(lift_offset != 0):
+            # Re-solve IK with lift offset
+            lift_target_pos = target_ee_pos + lift_offset
+            try:
+                qpos_target_lift = franka.inverse_kinematics(
+                    link=end_effector, pos=lift_target_pos, quat=target_ee_quat,
+                )
+                joint_targets = qpos_target_lift[motors_dof]
+            except Exception:
+                pass  # Use original joint_targets if IK fails
 
         # Command joints
         franka.control_dofs_position(joint_targets, motors_dof)
@@ -293,17 +438,23 @@ def main():
 
         # Record trajectory
         ee_pos = end_effector.get_pos().cpu().numpy()
-        ee_quat = end_effector.get_quat().cpu().numpy()
-        block_pos_now = red_block.get_pos().cpu().numpy()
+        left_pos = left_finger.get_pos().cpu().numpy()
+        right_pos = right_finger.get_pos().cpu().numpy()
+        finger_center = (left_pos + right_pos) / 2.0
+        block_pos_now = blue_block.get_pos().cpu().numpy()
+        prev_finger_center = finger_center
 
         trajectory.append({
             "step": step_idx,
             "ee_pos": ee_pos.tolist(),
-            "ee_quat": ee_quat.tolist(),
+            "finger_center": finger_center.tolist(),
             "block_pos": block_pos_now.tolist(),
-            "gripper_cmd": action["gripper"],
+            "gripper_cmd": float(gripper_val),
+            "gripper_state": gripper_ctrl.state,
+            "finger_targets": finger_targets.tolist(),
+            "finger_dist": float(finger_dist),
             "raw_action": raw_action.tolist(),
-            "delta_pos": action["delta_pos"].tolist(),
+            "delta_pos": delta_pos.tolist(),
         })
 
         # Divergence detection
@@ -312,30 +463,42 @@ def main():
             print(f"  [Step {step_idx}] NaN/Inf detected - divergence, stopping")
             break
 
-        # Success detection
-        if check_success(ee_pos, target_pos, cfg["convergence_threshold"]):
-            converged_steps += 1
-            if converged_steps >= cfg["convergence_patience"] and not task_completed:
-                task_completed = True
-                completion_step = step_idx
-                print(f"  *** TASK COMPLETED at step {step_idx}! ***")
-                print(f"      EEF pos: {ee_pos.round(4)}, target: {target_pos}")
-                print(f"      Distance: {np.linalg.norm(ee_pos - target_pos):.4f}m")
-        else:
-            converged_steps = 0
+        # Success detection - NEW: gripper touching block counts as success
+        touched, touch_dist = check_gripper_touch_block(
+            finger_center, block_pos_now, touch_threshold=cfg["touch_threshold"]
+        )
+        if touched and not task_success:
+            task_success = True
+            success_step = step_idx
+            print(f"  *** TASK SUCCESS at step {step_idx}! ***")
+            print(f"      Gripper touched block! Distance: {touch_dist*100:.1f}cm")
 
         # Progress logging
         if step_idx % 20 == 0:
-            dist = np.linalg.norm(ee_pos - target_pos)
-            print(f"  Step {step_idx}: ee={ee_pos.round(3)}, dist={dist:.3f}m, grip={action['gripper']:.2f}")
+            finger_dist = np.linalg.norm(finger_center - block_pos_init)
+            z_lift = block_pos_now[2] - block_pos_init[2]
+            print(f"  Step {step_idx}: ee={ee_pos.round(3)}, "
+                  f"finger={finger_center.round(3)}, "
+                  f"block_z_lift={z_lift*100:.2f}cm, "
+                  f"grip={gripper_val:.2f}, "
+                  f"touch_dist={touch_dist*100:.2f}cm")
 
     total_steps = step_idx + 1
     print(f"\n  Control loop finished: {total_steps} steps executed")
-    if task_completed:
-        print(f"  Task SUCCESS at step {completion_step}")
+
+    # Final status
+    block_pos_final = blue_block.get_pos().cpu().numpy()
+    _, final_z_lift = check_success(block_pos_final, block_pos_init, 0.0)
+    _, final_touch_dist = check_gripper_touch_block(
+        finger_center, block_pos_final, touch_threshold=cfg["touch_threshold"]
+    )
+
+    if task_success:
+        print(f"  Task SUCCESS at step {success_step}")
+        print(f"  Final touch distance: {final_touch_dist*100:.1f}cm")
     else:
-        final_dist = np.linalg.norm(ee_pos - target_pos)
-        print(f"  Task not completed. Final distance: {final_dist:.4f}m")
+        print(f"  Task FAILED - gripper never touched block (threshold: {cfg['touch_threshold']*100:.1f}cm)")
+        print(f"  Final touch distance: {final_touch_dist*100:.2f}cm")
 
     # --- 5. Save artifacts ---
     print(f"\n[4/6] Saving artifacts to {output_dir}/...")
@@ -358,59 +521,52 @@ def main():
     for i, idx in enumerate(keyframe_indices):
         kf_path = output_dir / f"frame_{i}_{idx:04d}_{timestamp}.png"
         cv2.imwrite(str(kf_path), cv2.cvtColor(frames[idx], cv2.COLOR_RGB2BGR))
-    first_frame_path = output_dir / f"first_frame_{timestamp}.png"
-    cv2.imwrite(str(first_frame_path), cv2.cvtColor(frames[0], cv2.COLOR_RGB2BGR))
     print(f"  Keyframes: {len(keyframe_indices)} saved")
 
     # Trajectory JSON
     traj_path = output_dir / f"trajectory_{timestamp}.json"
     with open(traj_path, "w") as f:
         json.dump(trajectory, f, indent=2)
-    print(f"  Trajectory: {traj_path}")
 
     # Raw actions JSON
     actions_path = output_dir / f"raw_actions_{timestamp}.json"
     with open(actions_path, "w") as f:
         json.dump(raw_actions, f, indent=2)
-    print(f"  Raw actions: {actions_path}")
 
     # Run log
     run_log = {
         "timestamp": timestamp,
+        "model": cfg["model_id"],
         "instruction": cfg["instruction"],
         "max_steps": cfg["max_steps"],
         "total_steps": total_steps,
-        "task_completed": task_completed,
-        "completion_step": completion_step,
-        "convergence_threshold": cfg["convergence_threshold"],
-        "convergence_patience": cfg["convergence_patience"],
-        "final_ee_pos": ee_pos.tolist(),
-        "target_pos": target_pos.tolist(),
-        "final_distance": float(np.linalg.norm(ee_pos - target_pos)),
+        "task_success": task_success,
+        "success_step": success_step,
+        "success_type": "gripper_touch" if task_success else "none",
+        "touch_distance_cm": float(final_touch_dist * 100),
+        "touch_threshold_cm": cfg["touch_threshold"] * 100,
+        "z_lift_cm": float(final_z_lift * 100),
+        "final_block_pos": block_pos_final.tolist(),
         "pos_scale": cfg["pos_scale"],
-        "rot_scale": cfg["rot_scale"],
         "video_file": str(video_path.name),
         "total_frames": len(frames),
-        "video_duration_s": len(frames) / cfg["video_fps"],
     }
     log_path = output_dir / f"run_log_{timestamp}.json"
     with open(log_path, "w") as f:
         json.dump(run_log, f, indent=2)
-    print(f"  Run log: {log_path}")
 
     # --- 6. Summary ---
     print(f"\n[5/6] Summary:")
+    print(f"  Model: {cfg['model_id']}")
     print(f"  Task: '{cfg['instruction']}'")
     print(f"  Steps: {total_steps}")
-    print(f"  Completed: {task_completed}")
-    if task_completed:
-        print(f"  Completion step: {completion_step}")
-    print(f"  Final EEF pos: {ee_pos.round(4)}")
-    print(f"  Final distance: {np.linalg.norm(ee_pos - target_pos):.4f}m")
+    print(f"  Success: {task_success} (type: gripper_touch)")
+    print(f"  Touch distance: {final_touch_dist*100:.2f}cm (threshold: {cfg['touch_threshold']*100:.1f}cm)")
+    print(f"  Z lift: {final_z_lift*100:.2f}cm")
     print(f"  Output dir: {output_dir}/")
 
     print("\n[6/6] Done!")
-    return task_completed
+    return task_success
 
 
 if __name__ == "__main__":

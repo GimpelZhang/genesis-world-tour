@@ -2,10 +2,10 @@
 
 ## Project Overview
 
-End-to-end VLA (Vision-Language-Action) model closed-loop simulation using **OpenVLA-7B** + **Genesis World** on a headless cloud server. The robot (Franka Panda) receives camera images, runs VLA inference, and executes actions in physics simulation.
+End-to-end VLA (Vision-Language-Action) model closed-loop simulation using **OpenVLA-mcx-card** (Franka fine-tuned) + **Genesis World** on a headless cloud server. The robot (Franka Panda) receives camera images, runs VLA inference, and executes actions in physics simulation.
 
-**Branch**: `feature-stage1`
-**Status**: Stage 1 complete — "reach the red block" task succeeded (step 189, distance 0.0285m)
+**Branch**: `feature-stage2`
+**Status**: Stage 2 complete — 3-scene batch evaluation finished, 0/3 success (spatial bias: model converges ~27-35cm from block)
 
 ## Environment
 
@@ -15,7 +15,7 @@ End-to-end VLA (Vision-Language-Action) model closed-loop simulation using **Ope
 | CUDA | 11.8 (driver 580.159.03 — DO NOT change) |
 | Conda env | `/mnt/robot/conda/envs/autosim` (Python 3.12.13, PyTorch 2.10.0+cu128) |
 | Genesis | genesis-world 1.2.2 + gs-nyx 0.1.3 |
-| OpenVLA | `/mnt/robot/models/openvla-7b/` (bfloat16, ~14GB) |
+| OpenVLA | `/mnt/robot/models/openvla-mcx-card/` (Franka fine-tuned, bfloat16, ~15GB) |
 | HF cache | `/mnt/robot/.cache/huggingface` |
 | Env script | `source /mnt/robot/genesis_vla_env.sh` (sets CUDA_HOME, PATH, etc.) |
 
@@ -23,6 +23,7 @@ End-to-end VLA (Vision-Language-Action) model closed-loop simulation using **Ope
 
 ## Quick Start
 
+### Stage 1: Single scene demo
 ```bash
 source /home/vipuser/miniconda3/etc/profile.d/conda.sh
 conda activate /mnt/robot/conda/envs/autosim
@@ -30,16 +31,24 @@ source /mnt/robot/genesis_vla_env.sh
 python vla_closed_loop_demo.py --task "reach the red block" --steps 500 --output_dir stage1_eval
 ```
 
+### Stage 2: Batch evaluation
+```bash
+python batch_eval_vla.py --output_dir stage2_eval --steps 1000
+# Single scene: --scenes eval_scene_2_with_distractor
+```
+
 ## Code Structure
 
 ```
-vla_closed_loop_demo.py          # Main demo script (merged, configurable via CLI args)
-stage1_eval/                     # Output directory for simulation artifacts
-  eval_rollout_*.mp4             # Full simulation video
-  trajectory_*.json              # Per-step EE position, block position, gripper state
-  raw_actions_*.json             # VLA raw 7-DoF action outputs
-  run_log_*.json                 # Run config and result summary
-  frame_*.png, first_frame_*.png # Keyframes
+vla_closed_loop_demo.py          # Stage 1 main demo script
+scene_factory.py                 # Stage 2: config-driven scene generation factory
+batch_eval_vla.py                # Stage 2: batch VLA closed-loop evaluation
+stage1_eval/                     # Stage 1 output directory
+stage2_eval/                     # Stage 2 output directory
+  eval_scene_1_blue_target/      # Scene 1: blue target variant
+  eval_scene_2_with_distractor/  # Scene 2: red target + green distractor
+  eval_scene_3_visual_perturbation/ # Scene 3: camera shift + dim light
+  eval_summary.json              # Structured evaluation report
 ```
 
 ## Critical API Gotchas (genesis-world 1.2.2)
@@ -101,7 +110,9 @@ else:
     raw_action = np.array(raw_action, dtype=np.float32)
 ```
 
-## VLA Model Behavior (OpenVLA-7B, bridge_orig)
+## VLA Model Behavior
+
+### OpenVLA-7B (bridge_orig)
 
 Key findings from extensive testing:
 
@@ -113,30 +124,103 @@ Key findings from extensive testing:
 
 4. **Practical implication**: Place target objects at the model's natural convergence point (~0.57, -0.08, 0.22) for reliable "reach" tasks. Do not expect precise pick-and-place without fine-tuning or different unnorm_key.
 
-## Successful Configuration
+### OpenVLA-mcx-card (Franka fine-tuned, bridge_orig)
+
+Stage 2 batch evaluation (2026-07-19):
+
+1. **Approach-then-diverge**: Model approaches block to ~12-15cm around step 160-180, then diverges away to 27-35cm. The fine-tuning improved approach accuracy but did NOT fix the spatial bias.
+
+2. **Different convergence points**: Scenes 1&2 converge to finger ~(0.25, 0.01, 0.07), scene 3 (camera shift) converges to ~(0.37, 0.07, 0.29). The convergence point is sensitive to camera parameters.
+
+3. **Gripper always open**: Model outputs gripper=1.0 (bridge_orig "open" convention). Same issue as openvla-7b.
+
+4. **Brief block contact in scene 3**: At step 320, block Z lifted 0.44cm briefly — the only observed physical interaction across all scenes. Suggests camera shift may help the model get closer.
+
+5. **Fundamental limitation**: Both models share the same core issue — they were trained on WidowX 250s (6-DOF) and transfer poorly to Franka Panda (7-DOF). The action space mapping is fundamentally incorrect.
+
+## Root Cause Analysis (VLA Closed-Loop Failure)
+
+### Fundamental Issue: Robot Embodiment Mismatch
+
+OpenVLA-7B was trained on **Bridge V2** dataset using **WidowX 250s** robot (6-DOF).
+We use **Franka Panda** (7-DOF). The model's learned action space is specific to WidowX.
+
+### EEF Link Issue (Wrist vs Gripper)
+
+Using `panda_link7` (wrist) as EEF causes the robot to approach with its wrist, not the gripper.
+
+**Measured offset**: When link7 is at (0.583, -0.092, 0.245), fingers are at (0.712, 0.013, 0.243).
+- ΔX = +12.8cm, ΔY = +10.5cm, ΔZ = -0.3cm
+- This offset is **configuration-dependent** (not constant)
+
+**Solution**: Place block at finger convergence point (0.71, 0.01, 0.22) for "reach" tasks.
+
+### Gripper Control Issue
+
+Model consistently outputs 0.0 for gripper (WidowX "open" convention).
+OpenVLA denormalization does NOT apply thresholding - just rescales.
+
+**Partial fix**: Force gripper closed after model convergence. In testing, block briefly lifted 1.3cm but fell back (insufficient grip force).
+
+### Why Pick-and-Lift Fails
+
+1. Fingers are at block TOP (Z=0.24), not SIDES - can't grasp properly
+2. Gripper closing force may be insufficient
+3. No coordination between lowering and grasping
+4. Model outputs near-zero actions after convergence - can't lift
+
+## Recommendations for Improvement
+
+1. **For "reach" tasks**: Place block at finger convergence point (0.71, 0.01, 0.22). Works reliably.
+
+2. **For "pick-and-lift"**: Requires one of:
+   - Fine-tune OpenVLA on Franka data (best solution)
+   - Use Franka-trained model (Octo, Diffusion Policy)
+   - Hybrid: VLA perception + classical grasp controller
+
+3. **Quick wins**:
+   - Use finger links as EEF (not link7)
+   - Add gripper force control (higher kp/kv for finger joints)
+   - Coordinate arm lowering with gripper closing
+
+## Successful Configuration (Reach Task)
 
 | Parameter | Value | Notes |
 |-----------|-------|-------|
-| block_pos | (0.57, -0.08, 0.22) | At model's natural convergence XY |
+| block_pos | (0.71, 0.01, 0.22) | At finger convergence point (not link7!) |
 | camera_pos | (1.0, -0.1, 0.6) | Centered on block |
-| camera_lookat | (0.57, -0.08, 0.2) | |
+| camera_lookat | (0.71, 0.01, 0.2) | |
 | pos_scale | 0.05 | |
 | convergence_threshold | 0.05m | |
 | convergence_patience | 30 steps | |
+
+## Stage 2 Results (openvla-mcx-card, bridge_orig)
+
+| Scene | Task | Closest Approach | Final Touch Dist | Z Lift | Result |
+|-------|------|-----------------|------------------|--------|--------|
+| eval_scene_1_blue_target | Pick up blue block | 12.1cm @ step 180 | 35.0cm | -0.01cm | FAIL |
+| eval_scene_2_with_distractor | Pick up blue block | 14.7cm @ step 160 | 35.5cm | -0.19cm | FAIL |
+| eval_scene_3_visual_perturbation | Pick up blue block | 14.4cm @ step 180 | 27.3cm | -0.01cm | FAIL |
+
+**Key Findings (mcx-card model)**:
+1. **Approach-then-diverge pattern**: Model approaches block to ~12-15cm (step 160-180), then diverges away to ~27-35cm and stays there.
+2. **Convergence to wrong location**: Model outputs near-zero actions after reaching its "believed" target. Finger converges to ~(0.25, 0.01, 0.07) in scenes 1&2, ~(0.37, 0.07, 0.29) in scene 3.
+3. **Spatial bias**: Similar to openvla-7b but with different convergence points. The mcx-card fine-tuning did NOT fix the fundamental spatial bias.
+4. **Scene 3 interesting**: Camera Y-shift caused different convergence point (27cm vs 35cm). Brief block lift observed at step 320 (Z+0.44cm) — arm may have touched block.
+5. **Gripper always open**: Model consistently outputs gripper=1.0 (open in bridge_orig convention). GripperController state machine keeps gripper open during APPROACH state since finger never gets within grasp_dist (6cm).
+
+**Stage 2 API Discovery**: Genesis lighting API uses `gs.options.VisOptions(ambient_light=(R,G,B), lights=[DirectionalLight(...)])` passed to `gs.Scene(vis_options=...)`.
 
 ## Documentation
 
 - `/mnt/genesis-world-tour-docs/Stage1_Plan_Detailed.md` — Original execution plan
 - `/mnt/genesis-world-tour-docs/Complete_Stage_1.md` — Detailed debugging log with all pitfalls
+- `/mnt/genesis-world-tour-docs/Stage2_Plan.md` — Stage 2 high-level plan
+- `/mnt/genesis-world-tour-docs/Stage2_Plan_Detailed.md` — Stage 2 detailed execution plan
+- `/mnt/genesis-world-tour-docs/Genesis_World_Interface.md` — VLA↔Genesis interface specification
 
-## Git History (feature-stage1)
+## Git History (feature-stage2)
 
 ```
-a21b7b5 Achieve 0.05m convergence: place block at arm's natural reach point
-2b83985 Stage 1 VLA closed-loop simulation complete
-0a8bc12 Widen convergence threshold to 0.15m, patience to 30 steps
-b422262 Fix IK joint extraction: use motors_dof index, not slicing
-60df526 Fix surface API: pass to add_entity(), not morph constructor
-2753bb4 Merge VLA demo scripts into single configurable version
-8ad250e Initial commit
+(feature-stage2 branch, based on master after feature-stage1 merge)
 ```

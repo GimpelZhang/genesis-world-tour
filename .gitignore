@@ -1,7 +1,8 @@
-# Evaluation outputs (large binary files)
-stage1_eval/*.mp4
-stage1_eval/*.png
-stage1_eval/*.json
+# Evaluation outputs and debug files (large binary files)
+stage1_*/
+stage2_*/
+classical_*/
+hybrid_*/
 !stage1_eval/.gitkeep
 
 # Python
