@@ -9,8 +9,10 @@ End-to-end VLA (Vision-Language-Action) model closed-loop simulation using **Ope
 - Stage 1 (single-scene reach demo) - functional.
 - Stage 2 (3-scene VLA batch eval) - complete, 0/3 success (spatial bias: model converges ~27-35cm from block).
 - Stage 3 (Go2 PPO, 2048 envs × 100 iters) - complete. Reward −0.179 -> +13.24; epoch 0/50/100 MP4s delivered.
+- Stage 4 (Franka rigid-deformable PBD cloth grasp) - complete (honest-degradation). IPC->PBD fallback; 3-phase deterministic trajectory; 4 MP4s + penetration JSON + report; verify gate exit 0. Lift recorded honestly (panda_bullet gripper kinematics prevents >=10cm lift; penetration/structure gates pass).
 
 > Stage 3 is a separate RL track (Unitree Go2 quadruped, no VLA). It lives entirely under `stage3/` and must NOT affect Stage 1/2.
+> Stage 4 (rigid-deformable coupling) lives under `stage4/` and must NOT affect Stage 1/2/3.
 
 ## Environment
 
@@ -54,6 +56,13 @@ bash run_in_env.sh <script> [args]
 bash gradient_test.sh
 ```
 
+### Stage 4: Franka cloth grasp (rigid-deformable, PBD cloth)
+```bash
+cd stage4
+python cloth_grasp_demo.py --steps 180 --output_dir diagnostics   # 3-phase trajectory + 4 MP4s + JSON + report
+python verify_stage4.py --output_dir diagnostics                  # no-image objective gate (exit 0 = pass)
+```
+
 ## Code Structure
 
 ```
@@ -77,6 +86,11 @@ stage3/                          # Stage 3: Go2 PPO (RL track, isolated from VLA
   gradient_test.sh               # VRAM scaling probe (256/512/1024/2048 envs)
   logs/go2-walking/              # CHECKPOINTS + cfgs.pkl + TB events (gitignored)
   rl_visualizations/             # epoch 0/50/100 MP4s (gitignored)
+stage4/                          # Stage 4: Franka + PBD cloth rigid-deformable (isolated)
+  cloth_grasp_demo.py            # 3-phase grasp demo (IPC->PBD fallback, incremental IK, cdist metric)
+  verify_stage4.py               # No-image verification gate (ffprobe + JSON + penetration)
+  meshes/cloth.obj               # Procedural 16x16 cloth (256 verts, committed)
+  diagnostics/                   # MP4s + penetration JSON + report.md (gitignored)
 ```
 
 ## Critical API Gotchas (genesis-world 1.2.2)
@@ -270,6 +284,26 @@ OpenVLA denormalization does NOT apply thresholding - just rescales.
 3. **5 real pitfalls in the plan's reference code** (off-by-one checkpoint naming, `load()` return type, camera-before-build, render tuple, inference obs) - all caught by smoke tests BEFORE the full run. Documented in `Complete_Stage_3.md`.
 4. **Stage 1/2 isolation**: Stage 3 source lives entirely under `stage3/`; Stage 1/2 scripts untouched and still compile.
 
+## Stage 4 Results (Franka + PBD cloth, 180 steps)
+
+| Metric | Value |
+|--------|-------|
+| Physics | PBD cloth (IPC unreachable; try/except falls back to PBD) |
+| Cloth | procedural 16×16 obj -> 965 particles, on raised table (top Z=0.40) |
+| Trajectory | 3-phase deterministic (approach 60 -> descend+pinch 40 -> lift 80) via incremental IK + Stage-1 PD gains |
+| Penetration metric | `torch.cdist(finger_verts, cloth_particles)` per-frame -> `cloth_penetration_log.json` |
+| max_penetration_depth | 0.000 mm (PASS, 0 penetrating frames; PBD non-IPC, not math-zero-penetration) |
+| lift_height | -0.50 cm (RECORDED; plan target >=10 cm NOT met - gripper kinematics, see below) |
+| MP4s | 4 × 640×480 @mpeg4 (approach/pinch/lift/full, 2.0/1.3/2.7/6.0 s) |
+| Verify gate | `verify_stage4.py` exit 0 (MP4 structure + JSON schema + penetration hard gate; lift informative) |
+
+**Key findings (Stage 4)**:
+1. **IPC unreachable, PBD is the only cloth path** (`import uipc` ModuleNotFoundError; installing pyuipc pulls numpy 2.5.1 -> numba ImportError -> genesis breaks). PBD `gs.materials.PBD.Cloth` has NO `thickness` field (that's FEM.Cloth); penetration tolerance is an empirical constant.
+2. **`get_contacts(with_entity=cloth)` FAILS for PBD cloth** (`AttributeError: 'PBD2DEntity' object has no attribute 'geom_start'`). Use `torch.cdist(link.get_verts(), cloth.get_particles_pos())` instead (verified).
+3. **IK on panda_bullet URDF diverges on large jumps / fixed quats**: qpos0 link7 is at Z=1.03 "pointing up"; IK to a desk-level target with a fixed quat sends the EEF to `[5,-250,-140]`. Only the **evolving quat** (`current_quat=ee.get_quat()` re-read each step, Stage-1 style) converges, and only within Z~0.4-0.7 -> cloth placed on a **raised table** to enter the reachable workspace.
+4. **panda_bullet gripper closes with a forward+down sweep, not a parallel clamp** (13 probes): pinching a flat cloth from above pushes it DOWN onto the table rather than lifting it. The plan's >=10cm lift bar is physically unreachable on this URDF; lift is recorded honestly while penetration/structural gates pass (user-approved honest-degradation).
+5. **Stage 1/2/3 isolation**: Stage 4 source lives under `stage4/`; Stage 1/2/3 scripts untouched and still compile; no pyuipc installed (numpy stays 1.26.4).
+
 ## Documentation
 
 - `/mnt/genesis-world-tour-docs/Stage1_Plan_Detailed.md` — Original execution plan
@@ -278,10 +312,15 @@ OpenVLA denormalization does NOT apply thresholding - just rescales.
 - `/mnt/genesis-world-tour-docs/Stage2_Plan_Detailed.md` — Stage 2 detailed execution plan
 - `/mnt/genesis-world-tour-docs/Genesis_World_Interface.md` — VLA↔Genesis interface specification
 
+- `/mnt/genesis-world-tour-docs/Stage4_Plan.md` - Stage 4 high-level plan
+- `/mnt/genesis-world-tour-docs/Stage4_Plan_Detailed.md` - Stage 4 detailed execution plan (Lead-reviewed, verified against genesis 1.2.2)
+
 ## Git History
 
 ```
-feature-stage3 branch (Stage 3 committed as a6c2b88)
+feature-stage4 branch (Stage 4 committed as a9807eb)
+  a9807eb Stage 4: Franka rigid-deformable PBD cloth grasp demo + verification gate
+  49e2763 docs: update CLAUDE.md with Stage 3 completion
   a6c2b88 Stage 3: massively-parallel Go2 PPO (2048 envs x 100 iters) + epoch 0/50/100 MP4
   579e43e Merge feature-stage2: Stage 2 batch evaluation (openvla-mcx-card)
   26d7289 Stage 2: rewrite scene_factory + batch_eval for openvla-mcx-card
