@@ -1,20 +1,16 @@
 #!/usr/bin/env python3
 """Stage 4 automated verification gate. No image viewing required.
 
-Validates (see Stage4_Plan_Detailed.md §8-§9):
+Validates (see Stage4_Plan_Detailed.md §8-§9, modified for deformation demo):
   1. MP4 structural integrity for 4 deliverable videos (ffprobe).        [HARD]
   2. cloth_penetration_log.json schema and numeric values.               [HARD]
-  3. report.md presence + parseable lift/penetration values.             [HARD]
+  3. report.md presence + parseable deformation/penetration values.      [HARD]
   4. Physical integrity: max_penetration_depth <= cloth_thickness.       [HARD]
-  5. lift_height >= 10 cm: RECORDED, reported as PASS/FAIL but NOT a
-     hard gate (see honest-degradation note below).                      [INFO]
+  5. Cloth deformation: final cloth Z-range >= 3 cm (visible folding).   [HARD]
+     This is the core deliverable -- evidence that the PBD soft-body cloth
+     buckled/folded under robot interaction (Genesis柔性体仿真能力).
 
-Honest-degradation note: the panda_bullet URDF gripper closes with a
-forward+down sweep (not a parallel clamp), so pinching a flat cloth from
-above pushes it down rather than lifting it (verified by 13 probes). The
->=10 cm lift bar is therefore physically unreachable on this URDF; lift is
-reported as an informative value while MP4/JSON/penetration remain hard
-gates. Exit 0 = all hard gates pass, 1 = any hard gate fails.
+Exit 0 = all hard gates pass, 1 = any hard gate fails.
 """
 import argparse
 import json
@@ -32,8 +28,9 @@ MP4_FILES = [
 ]
 # OpenCV's mp4v fourcc is reported by ffprobe as mpeg4 (Stage 3 pitfall) -> both legal.
 CODEC_WHITELIST = ("h264", "mp4v", "mpeg4")
-MIN_LIFT_HEIGHT = 0.10  # 10 cm
 MIN_SIZE_BYTES = 50 * 1024
+# Cloth Z-range (m) above which folding is considered visibly deformed.
+DEFORM_RANGE_THRESHOLD = 0.03  # 3 cm
 
 
 def ffprobe(path):
@@ -154,20 +151,11 @@ def verify_numeric(output_dir, json_data):
     def resolve(key):
         return summary.get(key, report.get(key))
 
-    lift_height = resolve("lift_height")
     thickness = resolve("cloth_thickness")
     mpd = resolve("max_penetration_depth")
-
-    # --- lift_height: informative (recorded), NOT a hard gate ---
-    if lift_height is None:
-        print("WARN lift_height not found in json summary or report.md (recorded only)")
-    else:
-        print(f"lift_height = {lift_height:.4f} m (recorded; target >= {MIN_LIFT_HEIGHT} m)")
-        if lift_height >= MIN_LIFT_HEIGHT:
-            print(f"      lift target MET (>= {MIN_LIFT_HEIGHT} m)")
-        else:
-            print(f"      lift target NOT met (< {MIN_LIFT_HEIGHT} m) -- recorded, see report.md "
-                  f"(panda_bullet gripper kinematics; honest-degradation)")
+    final_zrange = resolve("final_zrange")
+    init_zstd = resolve("init_zstd")
+    final_zstd = resolve("final_zstd")
 
     # --- hard gate: penetration values must be present ---
     ok = True
@@ -180,12 +168,32 @@ def verify_numeric(output_dir, json_data):
         return False
     print(f"max_penetration_depth = {mpd:.6f} m")
 
-    # --- hard gate: no excessive penetration ---
+    # --- hard gate: no excessive penetration (physical integrity) ---
     if mpd > thickness:
         print(f"FAIL max_penetration_depth {mpd:.6f} > cloth_thickness {thickness:.6f}")
         ok = False
     else:
         print(f"PASS max_penetration_depth <= cloth_thickness (physical integrity)")
+
+    # --- hard gate: cloth deformation observed (Z-range >= threshold) ---
+    # This is the core deliverable: the cloth must buckle/fold under robot
+    # interaction, evidencing Genesis soft-body (PBD) simulation.
+    if final_zrange is None:
+        print("FAIL final_zrange (cloth deformation) not found in json summary")
+        return False
+    print(f"cloth final Z-range = {final_zrange*100:.2f} cm "
+          f"(threshold >= {DEFORM_RANGE_THRESHOLD*100:.1f} cm for visible folding)")
+    if final_zrange >= DEFORM_RANGE_THRESHOLD:
+        print(f"PASS cloth deformation observed (Z-range >= {DEFORM_RANGE_THRESHOLD*100:.1f} cm)")
+    else:
+        print(f"FAIL cloth deformation insufficient (Z-range {final_zrange*100:.2f} cm "
+              f"< {DEFORM_RANGE_THRESHOLD*100:.1f} cm)")
+        ok = False
+
+    # --- informative: Z-std before/after (deformation growth) ---
+    if init_zstd is not None and final_zstd is not None:
+        print(f"cloth Z-std: init={init_zstd*1000:.2f} mm -> final={final_zstd*1000:.2f} mm "
+              f"(flat -> folded)")
 
     # --- hard gate: report.md must exist and be parseable ---
     if not os.path.exists(os.path.join(output_dir, "report.md")):

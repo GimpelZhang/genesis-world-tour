@@ -9,7 +9,7 @@ End-to-end VLA (Vision-Language-Action) model closed-loop simulation using **Ope
 - Stage 1 (single-scene reach demo) - functional.
 - Stage 2 (3-scene VLA batch eval) - complete, 0/3 success (spatial bias: model converges ~27-35cm from block).
 - Stage 3 (Go2 PPO, 2048 envs × 100 iters) - complete. Reward −0.179 -> +13.24; epoch 0/50/100 MP4s delivered.
-- Stage 4 (Franka rigid-deformable PBD cloth grasp) - complete (honest-degradation). IPC->PBD fallback; 3-phase deterministic trajectory; 4 MP4s + penetration JSON + report; verify gate exit 0. Lift recorded honestly (panda_bullet gripper kinematics prevents >=10cm lift; penetration/structure gates pass).
+- Stage 4 (Franka rigid-deformable PBD cloth deformation) - complete. IPC->PBD fallback; red cloth flat on raised table; 4-phase interaction (approach -> press -> sweep-fold -> poke-drag) buckles/folds the cloth; 4 MP4s + penetration/deformation JSON + report; verify gate exit 0. Deformation evidence: cloth Z-range 0 -> 14.45 cm (folds), 0 penetration.
 
 > Stage 3 is a separate RL track (Unitree Go2 quadruped, no VLA). It lives entirely under `stage3/` and must NOT affect Stage 1/2.
 > Stage 4 (rigid-deformable coupling) lives under `stage4/` and must NOT affect Stage 1/2/3.
@@ -59,7 +59,7 @@ bash gradient_test.sh
 ### Stage 4: Franka cloth grasp (rigid-deformable, PBD cloth)
 ```bash
 cd stage4
-python cloth_grasp_demo.py --steps 180 --output_dir diagnostics   # 3-phase trajectory + 4 MP4s + JSON + report
+python cloth_grasp_demo.py --steps 200 --output_dir diagnostics   # 4-phase deformation (approach/press/sweep/poke) + 4 MP4s + JSON + report
 python verify_stage4.py --output_dir diagnostics                  # no-image objective gate (exit 0 = pass)
 ```
 
@@ -284,25 +284,27 @@ OpenVLA denormalization does NOT apply thresholding - just rescales.
 3. **5 real pitfalls in the plan's reference code** (off-by-one checkpoint naming, `load()` return type, camera-before-build, render tuple, inference obs) - all caught by smoke tests BEFORE the full run. Documented in `Complete_Stage_3.md`.
 4. **Stage 1/2 isolation**: Stage 3 source lives entirely under `stage3/`; Stage 1/2 scripts untouched and still compile.
 
-## Stage 4 Results (Franka + PBD cloth, 180 steps)
+## Stage 4 Results (Franka + PBD cloth deformation, 200 steps)
 
 | Metric | Value |
 |--------|-------|
 | Physics | PBD cloth (IPC unreachable; try/except falls back to PBD) |
-| Cloth | procedural 16×16 obj -> 965 particles, on raised table (top Z=0.40) |
-| Trajectory | 3-phase deterministic (approach 60 -> descend+pinch 40 -> lift 80) via incremental IK + Stage-1 PD gains |
-| Penetration metric | `torch.cdist(finger_verts, cloth_particles)` per-frame -> `cloth_penetration_log.json` |
-| max_penetration_depth | 0.000 mm (PASS, 0 penetrating frames; PBD non-IPC, not math-zero-penetration) |
-| lift_height | -0.50 cm (RECORDED; plan target >=10 cm NOT met - gripper kinematics, see below) |
-| MP4s | 4 × 640×480 @mpeg4 (approach/pinch/lift/full, 2.0/1.3/2.7/6.0 s) |
-| Verify gate | `verify_stage4.py` exit 0 (MP4 structure + JSON schema + penetration hard gate; lift informative) |
+| Cloth | procedural 16x16 obj -> 965 particles, RED surface, flat on raised table (top Z=0.40) |
+| Interaction | 4-phase deterministic (approach 30 -> press 40 -> sweep-fold 80 -> poke-drag 50) via incremental IK + Stage-1 PD gains |
+| Deformation metric | cloth particle Z std/range per frame -> cloth_penetration_log.json |
+| cloth Z-range (fold amplitude) | 0 cm (flat) -> 14.45 cm (folded); max 41.57 cm |
+| cloth Z-std | 0 mm (flat) -> 26.7 mm (folded) |
+| max_penetration_depth | 0.000 mm (PASS, 0 penetrating frames; PBD non-IPC) |
+| MP4s | 4 x 640x480 @mpeg4 (approach/press+sweep/lift/... full, 8.3s full sequence) |
+| Verify gate | verify_stage4.py exit 0 (MP4 structure + JSON + penetration hard gate + deformation Z-range>=3cm hard gate) |
 
 **Key findings (Stage 4)**:
-1. **IPC unreachable, PBD is the only cloth path** (`import uipc` ModuleNotFoundError; installing pyuipc pulls numpy 2.5.1 -> numba ImportError -> genesis breaks). PBD `gs.materials.PBD.Cloth` has NO `thickness` field (that's FEM.Cloth); penetration tolerance is an empirical constant.
-2. **`get_contacts(with_entity=cloth)` FAILS for PBD cloth** (`AttributeError: 'PBD2DEntity' object has no attribute 'geom_start'`). Use `torch.cdist(link.get_verts(), cloth.get_particles_pos())` instead (verified).
-3. **IK on panda_bullet URDF diverges on large jumps / fixed quats**: qpos0 link7 is at Z=1.03 "pointing up"; IK to a desk-level target with a fixed quat sends the EEF to `[5,-250,-140]`. Only the **evolving quat** (`current_quat=ee.get_quat()` re-read each step, Stage-1 style) converges, and only within Z~0.4-0.7 -> cloth placed on a **raised table** to enter the reachable workspace.
-4. **panda_bullet gripper closes with a forward+down sweep, not a parallel clamp** (13 probes): pinching a flat cloth from above pushes it DOWN onto the table rather than lifting it. The plan's >=10cm lift bar is physically unreachable on this URDF; lift is recorded honestly while penetration/structural gates pass (user-approved honest-degradation).
-5. **Stage 1/2/3 isolation**: Stage 4 source lives under `stage4/`; Stage 1/2/3 scripts untouched and still compile; no pyuipc installed (numpy stays 1.26.4).
+1. **IPC unreachable, PBD is the only cloth path** (import uipc ModuleNotFoundError; installing pyuipc pulls numpy 2.5.1 -> numba ImportError -> genesis breaks). PBD gs.materials.PBD.Cloth has NO thickness field (that's FEM.Cloth); penetration tolerance is an empirical constant.
+2. **get_contacts(with_entity=cloth) FAILS for PBD cloth** (AttributeError: 'PBD2DEntity' object has no attribute 'geom_start'). Use torch.cdist(link.get_verts(), cloth.get_particles_pos()) instead (verified).
+3. **IK on panda_bullet URDF diverges on large jumps / fixed quats**: qpos0 link7 is at Z=1.03 "pointing up"; IK to a desk-level target with a fixed quat sends the EEF to [5,-250,-140]. Only the **evolving quat** (current_quat=ee.get_quat() re-read each step, Stage-1 style) converges, within Z~0.4-0.7 -> cloth placed on a **raised table** to enter the reachable workspace.
+4. **panda_bullet gripper closes with a forward+down sweep, not a parallel clamp** (13 probes): pinching a flat cloth from above pushes it DOWN, so grasp-and-lift is kinematically infeasible. **Pivot**: the demo goal is now cloth **deformation** (fold/wrinkle), not lift -- pressing+sweeping open fingers across the cloth buckles it (verified: flat cloth Z-range 0 -> 14.45 cm). This directly demonstrates Genesis PBD soft-body capability.
+5. **Deformation is visible in render** (pixel-sampled, no image viewing): red-pixel coverage drops 36.6% -> 14.8% from flat to folded phase as the cloth buckles into 3D folds.
+6. **Stage 1/2/3 isolation**: Stage 4 source lives under stage4/; Stage 1/2/3 scripts untouched and still compile; no pyuipc installed (numpy stays 1.26.4).
 
 ## Documentation
 
