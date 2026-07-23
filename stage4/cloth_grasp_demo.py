@@ -145,6 +145,10 @@ def build_grasp_scene(cloth_obj_path):
             static_friction=0.5,
             air_resistance=0.001,
         ),
+        # Explicit red surface so the cloth is clearly identifiable in the MP4s.
+        # Per CLAUDE.md API gotcha #2: surface/color goes to add_entity(), NOT the
+        # morph/material constructor.
+        surface=gs.surfaces.Plastic(color=(1.0, 0.0, 0.0)),
     )
 
     cam = scene.add_camera(
