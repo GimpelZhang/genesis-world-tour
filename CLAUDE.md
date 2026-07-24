@@ -9,7 +9,10 @@ End-to-end VLA (Vision-Language-Action) model closed-loop simulation using **Ope
 - Stage 1 (single-scene reach demo) - functional.
 - Stage 2 (3-scene VLA batch eval) - complete, 0/3 success (spatial bias: model converges ~27-35cm from block).
 - Stage 3 (Go2 PPO, 2048 envs × 100 iters) - complete. Reward −0.179 -> +13.24; epoch 0/50/100 MP4s delivered.
-- Stage 4 (Franka rigid-deformable PBD cloth deformation) - complete. IPC->PBD fallback; red cloth flat on raised table; 4-phase interaction (approach -> press -> sweep-fold -> poke-drag) buckles/folds the cloth; 4 MP4s + penetration/deformation JSON + report; verify gate exit 0. Deformation evidence: cloth Z-range 0 -> 14.45 cm (folds), 0 penetration.
+- Stage 4 (Franka rigid-deformable soft-body) - complete, TWO demos:
+  - **Cloth** (PBD.Cloth, 2D): red cloth flat on raised table; 4-phase interaction (approach -> press -> sweep-fold -> poke-drag) buckles/folds it. cloth Z-range 0 -> 14.45 cm (folds), 0 penetration.
+  - **Sponge** (PBD.Elastic, 3D volumetric): yellow sponge (tetrahedralized box) in a 4-wall tray on the table; 2-phase (approach -> press) squeeze. Height 5.52 -> ~3 cm (≈2.3 cm compression), max pure particle deformation ≈10 cm, RMS ≈3.4 cm, 5 mm table penetration (within 8 mm tolerance), 0 finger penetration. FEM.Solid needs IPC (unreachable) so PBD.Elastic is the only volumetric path.
+  - Both: verify_stage4.py exit 0 (MP4 + JSON + penetration + deformation hard gates).
 
 > Stage 3 is a separate RL track (Unitree Go2 quadruped, no VLA). It lives entirely under `stage3/` and must NOT affect Stage 1/2.
 > Stage 4 (rigid-deformable coupling) lives under `stage4/` and must NOT affect Stage 1/2/3.
@@ -56,11 +59,16 @@ bash run_in_env.sh <script> [args]
 bash gradient_test.sh
 ```
 
-### Stage 4: Franka cloth grasp (rigid-deformable, PBD cloth)
+### Stage 4: Franka soft-body demos (cloth + sponge)
 ```bash
 cd stage4
+# Cloth (PBD.Cloth, 2D): red cloth fold/wrinkle
 python cloth_grasp_demo.py --steps 200 --output_dir diagnostics   # 4-phase deformation (approach/press/sweep/poke) + 4 MP4s + JSON + report
-python verify_stage4.py --output_dir diagnostics                  # no-image objective gate (exit 0 = pass)
+# Sponge (PBD.Elastic, 3D volumetric): yellow sponge squeeze
+python sponge_squeeze_demo.py --steps 80 --output_dir diagnostics_sponge  # 2-phase (approach/press) + 3 MP4s + JSON + report
+python verify_stage4.py                  # no-image objective gate for BOTH demos (exit 0 = pass)
+python verify_stage4.py --demo sponge    # sponge only
+python verify_stage4.py --demo cloth     # cloth only
 ```
 
 ## Code Structure
@@ -86,11 +94,13 @@ stage3/                          # Stage 3: Go2 PPO (RL track, isolated from VLA
   gradient_test.sh               # VRAM scaling probe (256/512/1024/2048 envs)
   logs/go2-walking/              # CHECKPOINTS + cfgs.pkl + TB events (gitignored)
   rl_visualizations/             # epoch 0/50/100 MP4s (gitignored)
-stage4/                          # Stage 4: Franka + PBD cloth rigid-deformable (isolated)
-  cloth_grasp_demo.py            # 3-phase grasp demo (IPC->PBD fallback, incremental IK, cdist metric)
-  verify_stage4.py               # No-image verification gate (ffprobe + JSON + penetration)
+stage4/                          # Stage 4: Franka + PBD soft-body (cloth 2D + sponge 3D) (isolated)
+  cloth_grasp_demo.py            # Cloth demo (PBD.Cloth, 2D): IPC->PBD fallback, incremental IK, cdist metric
+  sponge_squeeze_demo.py         # Sponge demo (PBD.Elastic, 3D volumetric): tetrahedralized box, 4-wall tray, squeeze
+  verify_stage4.py               # No-image verification gate for BOTH demos (ffprobe + JSON + penetration + deformation)
   meshes/cloth.obj               # Procedural 16x16 cloth (256 verts, committed)
-  diagnostics/                   # MP4s + penetration JSON + report.md (gitignored)
+  diagnostics/                   # Cloth MP4s + penetration JSON + report.md (gitignored)
+  diagnostics_sponge/            # Sponge MP4s + deform JSON + report.md (gitignored)
 ```
 
 ## Critical API Gotchas (genesis-world 1.2.2)
@@ -284,7 +294,7 @@ OpenVLA denormalization does NOT apply thresholding - just rescales.
 3. **5 real pitfalls in the plan's reference code** (off-by-one checkpoint naming, `load()` return type, camera-before-build, render tuple, inference obs) - all caught by smoke tests BEFORE the full run. Documented in `Complete_Stage_3.md`.
 4. **Stage 1/2 isolation**: Stage 3 source lives entirely under `stage3/`; Stage 1/2 scripts untouched and still compile.
 
-## Stage 4 Results (Franka + PBD cloth deformation, 200 steps)
+## Stage 4 Results — Cloth (PBD.Cloth, 2D deformation, 200 steps)
 
 | Metric | Value |
 |--------|-------|
@@ -305,6 +315,29 @@ OpenVLA denormalization does NOT apply thresholding - just rescales.
 4. **panda_bullet gripper closes with a forward+down sweep, not a parallel clamp** (13 probes): pinching a flat cloth from above pushes it DOWN, so grasp-and-lift is kinematically infeasible. **Pivot**: the demo goal is now cloth **deformation** (fold/wrinkle), not lift -- pressing+sweeping open fingers across the cloth buckles it (verified: flat cloth Z-range 0 -> 14.45 cm). This directly demonstrates Genesis PBD soft-body capability.
 5. **Deformation is visible in render** (pixel-sampled, no image viewing): red-pixel coverage drops 36.6% -> 14.8% from flat to folded phase as the cloth buckles into 3D folds.
 6. **Stage 1/2/3 isolation**: Stage 4 source lives under stage4/; Stage 1/2/3 scripts untouched and still compile; no pyuipc installed (numpy stays 1.26.4).
+
+## Stage 4 Results — Sponge (PBD.Elastic, 3D volumetric squeeze, 80 steps)
+
+| Metric | Value |
+|--------|-------|
+| Physics | PBD.Elastic (PBD3DEntity); FEM.Solid needs IPC (unreachable) so PBD is the only volumetric path |
+| Sponge | `gs.morphs.Box(10x10x7cm)` + `gs.materials.PBD.Elastic` -> tetgen tetrahedralizes to ~806 particles; YELLOW surface; in a 4-wall fixed tray on the raised table |
+| Interaction | 2-phase deterministic (approach 30 -> press 50) via incremental IK + Stage-1 PD gains; demo ends at max compression (no hold/release -- both cause escape, see findings) |
+| Deformation metric | particle displacement from rest (max + RMS, raw + bulk-subtracted "pure") per frame -> sponge_deform_log.json |
+| sponge height (compression) | 5.52 cm (rest) -> ~3 cm (≈2.3 cm compression); max pure deformation ≈10 cm, RMS ≈3.4 cm |
+| max_penetration_depth | 5.00 mm table (0 mm finger); tolerance 8 mm (PBD3D soft contact, non-IPC) -> PASS |
+| MP4s | 3 x 640x480 @mpeg4 (approach / press / full, 2.67s full sequence); top-down camera keeps sponge visible throughout (>=208 yellow px) |
+| Verify gate | verify_stage4.py --demo sponge exit 0 (MP4 + JSON + penetration<=8mm + pure deformation>=1.5cm) |
+
+**Key findings (Stage 4 sponge)**:
+1. **FEM.Solid CANNOT do rigid-deformable coupling without IPC** (`fem_solver.py` L975: without `IPCCoupler`, the FEM solver only integrates internal forces -- no rigid contact; the finger passes through). IPC is unreachable (pyuipc breaks env). -> `gs.materials.PBD.Elastic` (PBD3DEntity) is the ONLY working volumetric deformable path; PBD-rigid coupling works (same solver family as the cloth).
+2. **Volumetric PBD.Elastic via `gs.morphs.Box` + TetGenMixin**: Genesis tetrahedralizes the box internally (no external mesh needed); ~806 particles from a 10x10x7cm box with `maxvolume=1e-6`.
+3. **PBD3D sponge is SOFT**: under its own weight it self-collapses (7cm -> 5.5cm at rest with rho=200, dt=5e-3, moderate compliance); pressed too deep it penetrates the rigid table / explodes (PBD contact softness). Press depth is bounded (~z=0.508) and an 8mm penetration tolerance is used honestly.
+4. **panda_bullet fingertip press has a lateral force component** (same forward+down kinematic quirk as the cloth) that launches an unconstrained sponge across the table. -> sponge sits in a **4-wall fixed tray** that absorbs lateral force so the press goes into deformation, not sliding.
+5. **Hold AND release both cause escape**: sustaining pressure extrudes the sponge UP and over the 8cm walls; releasing lets stored elastic energy bounce the asymmetrically-compressed sponge out. -> demo is 2-phase (approach -> press), ending at max compression (mirrors the cloth demo which also ends mid-interaction).
+6. **Top-down camera is the only unoccluded view**: the bulky Franka arm/gripper-hand occludes the sponge from every side angle during the deep press; top-down (camera directly above the sponge) keeps the sponge visible throughout (the gripper approaches from +X/-Y, off to the side).
+7. **Deformation is visible in render** (pixel-sampled, no image viewing): yellow-pixel coverage stays >=208 px throughout the press (2500 at rest) as the sponge compresses/bulges under the fingertips.
+8. **Stage 1/2/3 + cloth isolation**: sponge source is a NEW file `sponge_squeeze_demo.py`; `cloth_grasp_demo.py` is UNCHANGED; Stage 1/2/3 scripts untouched and still compile; no pyuipc installed.
 
 ## Documentation
 

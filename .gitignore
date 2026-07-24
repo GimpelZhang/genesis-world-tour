@@ -11,6 +11,7 @@ stage3/rl_visualizations/
 
 # Stage 4: track source .py / small procedural mesh, ignore large diagnostics (MP4/JSON/report)
 stage4/diagnostics/
+stage4/diagnostics_sponge/
 
 
 # Python

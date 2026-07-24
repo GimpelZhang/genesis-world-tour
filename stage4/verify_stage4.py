@@ -1,16 +1,25 @@
 #!/usr/bin/env python3
 """Stage 4 automated verification gate. No image viewing required.
 
-Validates (see Stage4_Plan_Detailed.md §8-§9, modified for deformation demo):
-  1. MP4 structural integrity for 4 deliverable videos (ffprobe).        [HARD]
-  2. cloth_penetration_log.json schema and numeric values.               [HARD]
-  3. report.md presence + parseable deformation/penetration values.      [HARD]
-  4. Physical integrity: max_penetration_depth <= cloth_thickness.       [HARD]
-  5. Cloth deformation: final cloth Z-range >= 3 cm (visible folding).   [HARD]
-     This is the core deliverable -- evidence that the PBD soft-body cloth
-     buckled/folded under robot interaction (Genesis柔性体仿真能力).
+Validates BOTH Stage 4 demos:
+  (A) Red PBD cloth deformation demo  -> diagnostics/
+  (B) Yellow PBD.Elastic sponge squeeze demo -> diagnostics_sponge/
 
-Exit 0 = all hard gates pass, 1 = any hard gate fails.
+For each demo, hard gates:
+  1. MP4 structural integrity (ffprobe: codec in whitelist, duration>0, size>50KB).
+  2. JSON log schema (frames[] non-empty, summary{} with required keys).
+  3. Physical integrity: max_penetration_depth <= tolerance (no excessive penetration).
+  4. Deformation observed: demo-specific metric >= threshold
+       - cloth : final Z-range >= 3 cm (visible folding)
+       - sponge: max pure particle deformation >= 1.5 cm (visible squeeze)
+  5. report.md present.
+
+Exit 0 = ALL hard gates pass for BOTH demos, 1 = any hard gate fails.
+
+Run:
+  python stage4/verify_stage4.py                 # verifies both (diagnostics/ + diagnostics_sponge/)
+  python stage4/verify_stage4.py --demo sponge   # sponge only
+  python stage4/verify_stage4.py --demo cloth    # cloth only
 """
 import argparse
 import json
@@ -20,17 +29,48 @@ import subprocess
 import sys
 
 
-MP4_FILES = [
+# OpenCV's mp4v fourcc is reported by ffprobe as mpeg4 (Stage 3 pitfall) -> both legal.
+CODEC_WHITELIST = ("h264", "mp4v", "mpeg4")
+MIN_SIZE_BYTES = 50 * 1024
+
+CLOTH_MP4_FILES = [
     "grasp_phase_1_approach.mp4",
     "grasp_phase_2_pinch.mp4",
     "grasp_phase_3_lift_and_move.mp4",
     "grasp_full_sequence.mp4",
 ]
-# OpenCV's mp4v fourcc is reported by ffprobe as mpeg4 (Stage 3 pitfall) -> both legal.
-CODEC_WHITELIST = ("h264", "mp4v", "mpeg4")
-MIN_SIZE_BYTES = 50 * 1024
-# Cloth Z-range (m) above which folding is considered visibly deformed.
-DEFORM_RANGE_THRESHOLD = 0.03  # 3 cm
+SPONGE_MP4_FILES = [
+    "squeeze_phase_1_approach.mp4",
+    "squeeze_phase_2_press.mp4",
+    "squeeze_full_sequence.mp4",
+]
+
+# Per-demo configuration. Each demo writes a complete JSON summary, so all numeric
+# gates read from the summary (report.md is a presence gate + best-effort fallback).
+DEMOS = {
+    "cloth": {
+        "output_dir": "diagnostics",
+        "mp4_files": CLOTH_MP4_FILES,
+        "json_name": "cloth_penetration_log.json",
+        "json_keys": ("max_penetration_depth", "num_penetrating_frames"),
+        "pen_key": "max_penetration_depth",
+        "pen_tol_key": "cloth_thickness",
+        "deform_key": "final_zrange",
+        "deform_threshold": 0.03,   # 3 cm cloth folding
+        "deform_label": "cloth final Z-range (folding)",
+    },
+    "sponge": {
+        "output_dir": "diagnostics_sponge",
+        "mp4_files": SPONGE_MP4_FILES,
+        "json_name": "sponge_deform_log.json",
+        "json_keys": ("max_penetration_depth_m", "max_pure_deformation_m"),
+        "pen_key": "max_penetration_depth_m",
+        "pen_tol_key": "penetration_tolerance_m",
+        "deform_key": "max_pure_deformation_m",
+        "deform_threshold": 0.015,  # 1.5 cm sponge squeeze
+        "deform_label": "sponge max pure deformation (squeeze)",
+    },
+}
 
 
 def ffprobe(path):
@@ -59,21 +99,26 @@ def ffprobe(path):
 
 
 def parse_report_md(path):
-    """Loose parser for report.md key-value pairs (Chinese + English labels)."""
+    """Best-effort extraction of key->float from report.md (Chinese + English)."""
     values = {}
     if not os.path.exists(path):
         return values
     with open(path, "r", encoding="utf-8") as f:
         text = f.read()
-    # English keys (in markdown table) and Chinese labels both accepted.
     patterns = [
-        (r"lift_height[^\d-]*([-+]?\d*\.?\d+)", "lift_height"),
+        (r"max_penetration_depth_m[^\d-]*([-+]?\d*\.?\d+)", "max_penetration_depth_m"),
+        (r"max_pure_deformation_m[^\d-]*([-+]?\d*\.?\d+)", "max_pure_deformation_m"),
+        (r"penetration_tolerance_m[^\d-]*([-+]?\d*\.?\d+)", "penetration_tolerance_m"),
         (r"max_penetration_depth[^\d-]*([-+]?\d*\.?\d+)", "max_penetration_depth"),
         (r"cloth_thickness[^\d-]*([-+]?\d*\.?\d+)", "cloth_thickness"),
+        (r"final_zrange[^\d-]*([-+]?\d*\.?\d+)", "final_zrange"),
+        (r"init_zstd[^\d-]*([-+]?\d*\.?\d+)", "init_zstd"),
+        (r"final_zstd[^\d-]*([-+]?\d*\.?\d+)", "final_zstd"),
         (r"num_penetrating_frames[^\d-]*(\d+)", "num_penetrating_frames"),
-        (r"布料最低点位移[^\d-]*([-+]?\d*\.?\d+)", "lift_height"),
         (r"最大穿透深度[^\d-]*([-+]?\d*\.?\d+)", "max_penetration_depth"),
         (r"布料厚度[^\d-]*([-+]?\d*\.?\d+)", "cloth_thickness"),
+        (r"最大纯形变位移[^\d-]*([-+]?\d*\.?\d+)", "max_pure_deformation_m"),
+        (r"穿透容差[^\d-]*([-+]?\d*\.?\d+)", "penetration_tolerance_m"),
     ]
     for pat, key in patterns:
         m = re.search(pat, text, re.IGNORECASE)
@@ -82,10 +127,10 @@ def parse_report_md(path):
     return values
 
 
-def verify_mp4s(output_dir):
-    print("=== MP4 structural validation ===")
+def verify_mp4s(output_dir, mp4_files, demo_name):
+    print(f"=== [{demo_name}] MP4 structural validation ===")
     ok = True
-    for name in MP4_FILES:
+    for name in mp4_files:
         path = os.path.join(output_dir, name)
         if not os.path.exists(path):
             print(f"FAIL {name}: file not found")
@@ -114,9 +159,9 @@ def verify_mp4s(output_dir):
     return ok
 
 
-def verify_json(output_dir):
-    print("\n=== cloth_penetration_log.json validation ===")
-    path = os.path.join(output_dir, "cloth_penetration_log.json")
+def verify_json(output_dir, json_name, json_keys, demo_name):
+    print(f"\n=== [{demo_name}] {json_name} validation ===")
+    path = os.path.join(output_dir, json_name)
     if not os.path.exists(path):
         print(f"FAIL {path} not found")
         return None
@@ -133,104 +178,112 @@ def verify_json(output_dir):
     if not isinstance(summary, dict):
         print("FAIL data['summary'] is not a dict")
         return None
-    for k in ("max_penetration_depth", "num_penetrating_frames"):
+    for k in json_keys:
         if k not in summary:
             print(f"FAIL summary missing '{k}'")
             return None
-    print(f"PASS frames={len(data['frames'])} "
-          f"max_penetration_depth={summary['max_penetration_depth']:.6f} "
-          f"num_penetrating_frames={summary['num_penetrating_frames']}")
+    print(f"PASS frames={len(data['frames'])} summary keys present: {', '.join(json_keys)}")
     return data
 
 
-def verify_numeric(output_dir, json_data):
-    print("\n=== Numeric assertions ===")
+def verify_numeric(output_dir, json_data, cfg, demo_name):
+    print(f"\n=== [{demo_name}] Numeric assertions ===")
     summary = json_data.get("summary", {})
     report = parse_report_md(os.path.join(output_dir, "report.md"))
 
     def resolve(key):
         return summary.get(key, report.get(key))
 
-    thickness = resolve("cloth_thickness")
-    mpd = resolve("max_penetration_depth")
-    final_zrange = resolve("final_zrange")
-    init_zstd = resolve("init_zstd")
-    final_zstd = resolve("final_zstd")
-
-    # --- hard gate: penetration values must be present ---
     ok = True
-    if thickness is None:
-        print("FAIL cloth_thickness not found in json summary or report.md")
-        return False
-    print(f"cloth_thickness = {thickness:.6f} m")
-    if mpd is None:
-        print("FAIL max_penetration_depth not found in json summary or report.md")
-        return False
-    print(f"max_penetration_depth = {mpd:.6f} m")
 
-    # --- hard gate: no excessive penetration (physical integrity) ---
-    if mpd > thickness:
-        print(f"FAIL max_penetration_depth {mpd:.6f} > cloth_thickness {thickness:.6f}")
+    # --- hard gate: penetration within tolerance (physical integrity) ---
+    pen = resolve(cfg["pen_key"])
+    pen_tol = resolve(cfg["pen_tol_key"])
+    if pen is None:
+        print(f"FAIL {cfg['pen_key']} not found in json summary or report.md")
+        return False
+    if pen_tol is None:
+        print(f"FAIL {cfg['pen_tol_key']} (penetration tolerance) not found")
+        return False
+    print(f"max_penetration = {pen*1000:.3f} mm  (tolerance {pen_tol*1000:.1f} mm)")
+    if pen > pen_tol:
+        print(f"FAIL max_penetration {pen:.6f} > tolerance {pen_tol:.6f}")
         ok = False
     else:
-        print(f"PASS max_penetration_depth <= cloth_thickness (physical integrity)")
+        print(f"PASS max_penetration <= tolerance (physical integrity)")
 
-    # --- hard gate: cloth deformation observed (Z-range >= threshold) ---
-    # This is the core deliverable: the cloth must buckle/fold under robot
-    # interaction, evidencing Genesis soft-body (PBD) simulation.
-    if final_zrange is None:
-        print("FAIL final_zrange (cloth deformation) not found in json summary")
+    # --- hard gate: deformation observed (demo-specific metric >= threshold) ---
+    deform = resolve(cfg["deform_key"])
+    if deform is None:
+        print(f"FAIL {cfg['deform_key']} (deformation) not found in json summary")
         return False
-    print(f"cloth final Z-range = {final_zrange*100:.2f} cm "
-          f"(threshold >= {DEFORM_RANGE_THRESHOLD*100:.1f} cm for visible folding)")
-    if final_zrange >= DEFORM_RANGE_THRESHOLD:
-        print(f"PASS cloth deformation observed (Z-range >= {DEFORM_RANGE_THRESHOLD*100:.1f} cm)")
+    thr = cfg["deform_threshold"]
+    print(f"{cfg['deform_label']} = {deform*100:.2f} cm "
+          f"(threshold >= {thr*100:.1f} cm)")
+    if deform >= thr:
+        print(f"PASS deformation observed (>= {thr*100:.1f} cm)")
     else:
-        print(f"FAIL cloth deformation insufficient (Z-range {final_zrange*100:.2f} cm "
-              f"< {DEFORM_RANGE_THRESHOLD*100:.1f} cm)")
+        print(f"FAIL deformation insufficient ({deform*100:.2f} cm < {thr*100:.1f} cm)")
         ok = False
 
-    # --- informative: Z-std before/after (deformation growth) ---
-    if init_zstd is not None and final_zstd is not None:
-        print(f"cloth Z-std: init={init_zstd*1000:.2f} mm -> final={final_zstd*1000:.2f} mm "
-              f"(flat -> folded)")
-
-    # --- hard gate: report.md must exist and be parseable ---
+    # --- hard gate: report.md must exist ---
     if not os.path.exists(os.path.join(output_dir, "report.md")):
         print("FAIL report.md not found")
         ok = False
     else:
-        print("PASS report.md present and parseable")
+        print("PASS report.md present")
 
     return ok
 
 
-def main():
-    parser = argparse.ArgumentParser(description="Stage 4 verification gate")
-    parser.add_argument("--output_dir", type=str, default="diagnostics",
-                        help="Directory containing MP4/JSON/report.md "
-                             "(default: diagnostics relative to cwd)")
-    args = parser.parse_args()
+def resolve_output_dir(cfg, override=None):
+    """Resolve a demo's output_dir: explicit override > stage4/<dir> > <dir>."""
+    if override and os.path.isabs(override):
+        return override
+    rel = override or cfg["output_dir"]
+    # When run from repo root, prefer stage4/<dir>; when run from stage4/, use <dir>.
+    staged = os.path.join("stage4", rel)
+    if os.path.isdir(staged) and not os.path.isdir(rel):
+        return staged
+    return rel
 
-    output_dir = args.output_dir
-    if not os.path.isabs(output_dir):
-        # Default to stage4/diagnostics when run from repo root, else cwd.
-        repo_default = os.path.join("stage4", "diagnostics")
-        if os.path.isdir(repo_default) and not os.path.isdir(output_dir):
-            output_dir = repo_default
-    print(f"[verify_stage4] output_dir = {os.path.abspath(output_dir)}")
 
-    mp4_ok = verify_mp4s(output_dir)
-    json_data = verify_json(output_dir)
+def verify_one(demo_name, output_override=None):
+    cfg = DEMOS[demo_name]
+    output_dir = resolve_output_dir(cfg, output_override)
+    print(f"\n{'='*60}\n[verify_stage4] demo={demo_name} output_dir={os.path.abspath(output_dir)}\n{'='*60}")
+    mp4_ok = verify_mp4s(output_dir, cfg["mp4_files"], demo_name)
+    json_data = verify_json(output_dir, cfg["json_name"], cfg["json_keys"], demo_name)
     json_ok = json_data is not None
-    numeric_ok = verify_numeric(output_dir, json_data) if json_data else False
+    numeric_ok = verify_numeric(output_dir, json_data, cfg, demo_name) if json_data else False
 
-    print("\n=== Summary ===")
+    print(f"\n--- [{demo_name}] summary ---")
     print(f"mp4s:    {'PASS' if mp4_ok else 'FAIL'}")
     print(f"json:    {'PASS' if json_ok else 'FAIL'}")
     print(f"numeric: {'PASS' if numeric_ok else 'FAIL'}")
+    return mp4_ok and json_ok and numeric_ok
 
-    if mp4_ok and json_ok and numeric_ok:
+
+def main():
+    parser = argparse.ArgumentParser(description="Stage 4 verification gate (cloth + sponge)")
+    parser.add_argument("--demo", choices=["cloth", "sponge", "all"], default="all",
+                        help="Which demo to verify (default: all)")
+    parser.add_argument("--output_dir", type=str, default=None,
+                        help="Override output dir for the selected demo")
+    args = parser.parse_args()
+
+    demos = ["cloth", "sponge"] if args.demo == "all" else [args.demo]
+    results = {}
+    for d in demos:
+        # --output_dir only applies when a single demo is selected
+        ov = args.output_dir if args.demo != "all" else None
+        results[d] = verify_one(d, ov)
+
+    print(f"\n{'='*60}\n=== OVERALL ===")
+    for d, ok in results.items():
+        print(f"  {d:7s}: {'PASS' if ok else 'FAIL'}")
+
+    if all(results.values()):
         print("\nSTAGE 4 VERIFICATION PASSED")
         return 0
     print("\nSTAGE 4 VERIFICATION FAILED")
