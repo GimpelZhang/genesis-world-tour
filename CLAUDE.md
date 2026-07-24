@@ -353,7 +353,10 @@ OpenVLA denormalization does NOT apply thresholding - just rescales.
 ## Git History
 
 ```
-feature-stage4 branch (Stage 4 committed as a9807eb)
+feature-stage4 branch (Stage 4: cloth a9807eb, sponge ad4cfcc)
+  ad4cfcc Stage 4: add yellow PBD.Elastic sponge squeeze demo (3D volumetric soft-body)
+  4c9adc1 Stage 4: pivot demo goal to cloth deformation (fold/wrinkle) for soft-body showcase
+  1908ca0 Stage 4: give the cloth an explicit red surface for visual identifiability
   a9807eb Stage 4: Franka rigid-deformable PBD cloth grasp demo + verification gate
   49e2763 docs: update CLAUDE.md with Stage 3 completion
   a6c2b88 Stage 3: massively-parallel Go2 PPO (2048 envs x 100 iters) + epoch 0/50/100 MP4
