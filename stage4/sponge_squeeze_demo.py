@@ -121,7 +121,7 @@ def build_scene():
 
     scene.add_entity(gs.morphs.Box(pos=TABLE_POS, size=TABLE_SIZE, fixed=True))
 
-    wall_surf = gs.surfaces.Plastic(color=(0.7, 0.7, 0.7))
+    wall_surf = gs.surfaces.Plastic(color=(0.7, 0.7, 0.7), opacity=0.12)  # transparent
     for pos, sz in WALLS:
         scene.add_entity(gs.morphs.Box(pos=pos, size=sz, fixed=True), surface=wall_surf)
 
@@ -136,13 +136,14 @@ def build_scene():
         surface=gs.surfaces.Plastic(color=(1.0, 1.0, 0.0)),  # yellow
     )
 
-    # Top-down camera: looks straight down into the tray well. The bulky Franka
-    # arm/gripper-hand approach from +X/-Y (off to the side, not directly above the
-    # sponge center), so they don't occlude the sponge top deforming under the
-    # fingertips. up=+Y so the image's vertical axis is world +Y.
+    # Side camera on +Y, level with the sponge: the gripper/arm approach from
+    # +X/-Y (behind the sponge from this view) so they don't occlude the sponge's
+    # near (+Y) face. The 4 tray walls are transparent (opacity=0.12) so they no
+    # longer block the side view -- the sponge height compression is visible.
+    # up=+Z keeps the image upright (Z is world up).
     cam = scene.add_camera(model="pinhole", res=(640, 480),
-                           pos=(0.50, 0.0, 1.55), lookat=(0.50, 0.0, 0.42),
-                           up=(0, 1, 0), fov=50)
+                           pos=(0.62, 0.95, 0.62), lookat=(0.50, 0.0, 0.41),
+                           up=(0, 0, 1), fov=46)
     scene.build()
     return scene, franka, sponge, cam, use_ipc
 

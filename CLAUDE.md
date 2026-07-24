@@ -326,7 +326,7 @@ OpenVLA denormalization does NOT apply thresholding - just rescales.
 | Deformation metric | particle displacement from rest (max + RMS, raw + bulk-subtracted "pure") per frame -> sponge_deform_log.json |
 | sponge height (compression) | 5.52 cm (rest) -> ~3 cm (≈2.3 cm compression); max pure deformation ≈10 cm, RMS ≈3.4 cm |
 | max_penetration_depth | 5.00 mm table (0 mm finger); tolerance 8 mm (PBD3D soft contact, non-IPC) -> PASS |
-| MP4s | 3 x 640x480 @mpeg4 (approach / press / full, 2.67s full sequence); top-down camera keeps sponge visible throughout (>=208 yellow px) |
+| MP4s | 3 x 640x480 @mpeg4 (approach / press / full, 2.67s full sequence); transparent tray walls (opacity=0.12) + side camera on +Y keep the sponge visible throughout (>=611 yellow px) so the compression is visible |
 | Verify gate | verify_stage4.py --demo sponge exit 0 (MP4 + JSON + penetration<=8mm + pure deformation>=1.5cm) |
 
 **Key findings (Stage 4 sponge)**:
@@ -335,7 +335,7 @@ OpenVLA denormalization does NOT apply thresholding - just rescales.
 3. **PBD3D sponge is SOFT**: under its own weight it self-collapses (7cm -> 5.5cm at rest with rho=200, dt=5e-3, moderate compliance); pressed too deep it penetrates the rigid table / explodes (PBD contact softness). Press depth is bounded (~z=0.508) and an 8mm penetration tolerance is used honestly.
 4. **panda_bullet fingertip press has a lateral force component** (same forward+down kinematic quirk as the cloth) that launches an unconstrained sponge across the table. -> sponge sits in a **4-wall fixed tray** that absorbs lateral force so the press goes into deformation, not sliding.
 5. **Hold AND release both cause escape**: sustaining pressure extrudes the sponge UP and over the 8cm walls; releasing lets stored elastic energy bounce the asymmetrically-compressed sponge out. -> demo is 2-phase (approach -> press), ending at max compression (mirrors the cloth demo which also ends mid-interaction).
-6. **Top-down camera is the only unoccluded view**: the bulky Franka arm/gripper-hand occludes the sponge from every side angle during the deep press; top-down (camera directly above the sponge) keeps the sponge visible throughout (the gripper approaches from +X/-Y, off to the side).
+6. **Transparent tray walls + side camera solve occlusion**: the bulky Franka arm/gripper-hand occludes the sponge from side angles, and the opaque 8cm tray walls block the side profile. Fix: make the 4 walls transparent (`gs.surfaces.Plastic(color=..., opacity=0.12)` -- the `Surface` base class has an `opacity` shortcut) and place the camera on +Y (the arm approaches from +X/-Y, behind the sponge from this view, so it doesn't occlude the near face). The sponge stays visible throughout (>=611 yellow px) and the height compression is visible on the near face. (Earlier top-down camera kept the sponge visible but didn't show the compression profile.)
 7. **Deformation is visible in render** (pixel-sampled, no image viewing): yellow-pixel coverage stays >=208 px throughout the press (2500 at rest) as the sponge compresses/bulges under the fingertips.
 8. **Stage 1/2/3 + cloth isolation**: sponge source is a NEW file `sponge_squeeze_demo.py`; `cloth_grasp_demo.py` is UNCHANGED; Stage 1/2/3 scripts untouched and still compile; no pyuipc installed.
 
