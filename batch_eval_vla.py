@@ -25,7 +25,7 @@ from datetime import datetime
 from pathlib import Path
 from PIL import Image
 
-from scene_factory import build_scene_from_config, get_all_scene_configs
+from scene_factory import build_scene_from_config, get_all_scene_configs, WIDE_CAMERA_DEFAULT
 
 
 # ==================== Utilities (from vla_closed_loop_demo.py V3) ====================
@@ -178,6 +178,8 @@ def run_single_scene(model, processor, config, output_dir, max_steps=1000):
     right_finger = env["right_finger"]
     target_entity = env["target_entity"]
     cam = env["cam"]
+    wide_cam = env["wide_cam"]
+    wide_cam_opt = env["wide_camera"]
     target_pos = env["target_pos"]
     target_z_init = env["target_z_init"]
     motors_dof = env["motors_dof"]
@@ -199,7 +201,8 @@ def run_single_scene(model, processor, config, output_dir, max_steps=1000):
     )
 
     # --- 3. 闭环控制循环 ---
-    frames = []
+    frames = []           # VLA-view frames (224x224) - the model's input image
+    wide_frames = []      # Wide human-view frames (640x480) - the saved MP4
     trajectory = []
     task_success = False
     success_step = None
@@ -218,6 +221,16 @@ def run_single_scene(model, processor, config, output_dir, max_steps=1000):
         else:
             img_uint8 = img.astype(np.uint8)
         frames.append(img_uint8)
+
+        # Render wide human-view frame for the saved MP4 (separate camera, render-only)
+        wide_img = wide_cam.render(rgb=True)
+        if isinstance(wide_img, tuple):
+            wide_img = wide_img[0]
+        if wide_img.dtype in (np.float32, np.float64):
+            wide_img = (np.clip(wide_img, 0, 1) * 255).astype(np.uint8)
+        else:
+            wide_img = wide_img.astype(np.uint8)
+        wide_frames.append(wide_img)
 
         # VLA inference (Stage 1 V3 input handling)
         pil_img = Image.fromarray(img_uint8)
@@ -380,18 +393,44 @@ def run_single_scene(model, processor, config, output_dir, max_steps=1000):
     out = Path(output_dir) / scene_name
     out.mkdir(parents=True, exist_ok=True)
 
-    # Video
-    video_path = out / "eval_rollout.mp4"
+    # Video - wide human-view (primary deliverable: robot + table + block in frame)
+    fps = 30
+    wide_res = wide_cam_opt.get("res", WIDE_CAMERA_DEFAULT["res"])
+    vla_res = (224, 224)
     fourcc = cv2.VideoWriter_fourcc(*'mp4v')
-    writer = cv2.VideoWriter(str(video_path), fourcc, 30, (224, 224))
-    if writer.isOpened():
-        for frame in frames:
+
+    video_path = out / "eval_rollout.mp4"
+    writer = cv2.VideoWriter(str(video_path), fourcc, fps, wide_res)
+    if writer.isOpened() and len(wide_frames) > 0:
+        for frame in wide_frames:
             writer.write(cv2.cvtColor(frame, cv2.COLOR_RGB2BGR))
         writer.release()
-        print(f"  Video: {video_path} ({len(frames)} frames)")
+        print(f"  Video (wide): {video_path} ({len(wide_frames)} frames, "
+              f"{wide_res[0]}x{wide_res[1]})")
     else:
-        print(f"  WARNING: Video writer failed")
+        print(f"  WARNING: Wide video writer failed")
         video_path = None
+
+    # Video - VLA-view (the model's 224x224 input image, for record/verification)
+    vla_video_path = out / "eval_rollout_vlaview.mp4"
+    vla_writer = cv2.VideoWriter(str(vla_video_path), fourcc, fps, vla_res)
+    if vla_writer.isOpened() and len(frames) > 0:
+        for frame in frames:
+            vla_writer.write(cv2.cvtColor(frame, cv2.COLOR_RGB2BGR))
+        vla_writer.release()
+        print(f"  Video (vla-view): {vla_video_path} ({len(frames)} frames, 224x224)")
+    else:
+        print(f"  WARNING: VLA-view video writer failed")
+        vla_video_path = None
+
+    # Keyframes - wide + vla-view (pixel-verifiable without viewing images)
+    keyframe_indices = [0, total_steps // 4, total_steps // 2, 3 * total_steps // 4, total_steps - 1]
+    keyframe_indices = sorted(set(min(i, len(frames) - 1) for i in keyframe_indices))
+    for i, idx in enumerate(keyframe_indices):
+        cv2.imwrite(str(out / f"frame_{i}_{idx:04d}.png"),
+                    cv2.cvtColor(wide_frames[idx], cv2.COLOR_RGB2BGR))
+        cv2.imwrite(str(out / f"frame_vlaview_{i}_{idx:04d}.png"),
+                    cv2.cvtColor(frames[idx], cv2.COLOR_RGB2BGR))
 
     # Trajectory
     traj_path = out / "trajectory.json"
@@ -416,7 +455,14 @@ def run_single_scene(model, processor, config, output_dir, max_steps=1000):
         "final_touch_dist_cm": float(final_touch_dist * 100),
         "final_gripper_state": gripper_ctrl.state,
         "video_file": str(video_path) if video_path else None,
+        "video_file_vla_view": str(vla_video_path) if vla_video_path else None,
+        "total_frames": len(frames),
         "trajectory_file": str(traj_path),
+        "vla_camera": {"res": [224, 224]},
+        "wide_camera": {"pos": list(wide_cam_opt.get("pos", WIDE_CAMERA_DEFAULT["pos"])),
+                        "lookat": list(wide_cam_opt.get("lookat", WIDE_CAMERA_DEFAULT["lookat"])),
+                        "res": list(wide_cam_opt.get("res", WIDE_CAMERA_DEFAULT["res"])),
+                        "fov": wide_cam_opt.get("fov", WIDE_CAMERA_DEFAULT["fov"])},
     }
     log_path = out / "run_log.json"
     with open(log_path, "w") as f:
@@ -432,6 +478,7 @@ def run_single_scene(model, processor, config, output_dir, max_steps=1000):
         "final_touch_dist_cm": float(final_touch_dist * 100),
         "total_steps": total_steps,
         "video_path": str(video_path) if video_path else None,
+        "video_path_vla_view": str(vla_video_path) if vla_video_path else None,
         "trajectory_path": str(traj_path),
     }
 
@@ -443,7 +490,7 @@ def main():
     parser.add_argument("--output_dir", type=str, default="stage2_eval")
     parser.add_argument("--steps", type=int, default=1000)
     parser.add_argument("--scenes", type=str, nargs="*", default=None,
-                        help="Scene names to run (default: all 3)")
+                        help="Scene names to run (default: all 8)")
     parser.add_argument("--pos_scale", type=float, default=0.03,
                         help="Position action scale (default: 0.03 from Stage 1 V3)")
     args = parser.parse_args()

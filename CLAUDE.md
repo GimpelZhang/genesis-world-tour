@@ -7,7 +7,7 @@ End-to-end VLA (Vision-Language-Action) model closed-loop simulation using **Ope
 **Branch**: `feature-stage3` (Stage 3 = `a6c2b88`; Stage 1/2 merged earlier)
 **Status**:
 - Stage 1 (single-scene reach demo) - functional; dual-camera render (VLA input cam unchanged + wide 640×480 human-view cam for the saved MP4).
-- Stage 2 (3-scene VLA batch eval) - complete, 0/3 success (spatial bias: model converges ~27-35cm from block).
+- Stage 2 (8-scene VLA batch eval, dual-camera) - complete, 0/8 success (spatial bias: camera perturbation brings arm closer 14.9-27.7cm vs ~35cm baseline; target off convergence point diverges 267cm). Dual-camera render (VLA input cam unchanged + wide 640×480 human-view cam for the saved MP4). verify_stage2.py exit 0.
 - Stage 3 (Go2 PPO, 2048 envs × 100 iters) - complete. Reward −0.179 -> +13.24; epoch 0/50/100 MP4s delivered.
 - Stage 4 (Franka rigid-deformable + rigid-fluid) - complete, THREE demos:
   - **Cloth** (PBD.Cloth, 2D): red cloth flat on raised table; 4-phase interaction (approach -> press -> sweep-fold -> poke-drag) buckles/folds it. cloth Z-range 0 -> 14.45 cm (folds), 0 penetration.
@@ -43,11 +43,13 @@ python vla_closed_loop_demo.py --task "reach the red block" --steps 500 --output
 ```
 Saves two MP4s: `eval_rollout_*.mp4` (wide 640×480 human-view, pulled back to show the full robot body + table + block) and `eval_rollout_vlaview_*.mp4` (224×224, the unchanged VLA input image). The VLA camera is NOT modified (camera shifts alter model convergence -- see Stage 2); the wide camera is render-only.
 
-### Stage 2: Batch evaluation
+### Stage 2: Batch evaluation (8 scenes, dual-camera)
 ```bash
-python batch_eval_vla.py --output_dir stage2_eval --steps 1000
-# Single scene: --scenes eval_scene_2_with_distractor
+python batch_eval_vla.py --output_dir stage2_eval_8scene --steps 1000   # 8 scenes x 1000 steps; dual MP4 per scene
+# Single scene: --scenes eval_scene_7_camera_elevation
+python verify_stage2.py --output_dir stage2_eval_8scene                 # no-image gate (ffprobe + JSON + pixel; exit 0 = pass)
 ```
+Each scene saves `eval_rollout.mp4` (wide 640×480 human-view, pulled back to show robot+table+block) + `eval_rollout_vlaview.mp4` (224×224, the unchanged VLA input image) + trajectory/run_log JSON. 8 scenes: blue_target / with_distractor / visual_perturbation / target_shift / multi_distractor / bright_light / camera_elevation / compound.
 
 ### Stage 3: Go2 quadruped PPO training (RL, no VLA)
 ```bash
@@ -80,13 +82,19 @@ python verify_stage4.py --demo cloth     # cloth only
 
 ```
 vla_closed_loop_demo.py          # Stage 1 main demo script (dual-camera: VLA input cam + wide human-view cam)
-scene_factory.py                 # Stage 2: config-driven scene generation factory
-batch_eval_vla.py                # Stage 2: batch VLA closed-loop evaluation
+scene_factory.py                 # Stage 2: config-driven scene factory (8 scenes + dual-camera: VLA cam + wide human-view cam)
+batch_eval_vla.py                # Stage 2: batch VLA closed-loop eval (dual-MP4 per scene: wide 640x480 + vla-view 224x224)
+verify_stage2.py                 # Stage 2: no-image verification gate (ffprobe + JSON + pixel; exit 0 = pass)
 stage1_eval/                     # Stage 1 output (wide-view + vla-view MP4s + trajectory JSON)
-stage2_eval/                     # Stage 2 output directory
-  eval_scene_1_blue_target/      # Scene 1: blue target variant
-  eval_scene_2_with_distractor/  # Scene 2: red target + green distractor
-  eval_scene_3_visual_perturbation/ # Scene 3: camera shift + dim light
+stage2_eval_8scene/              # Stage 2 output (8 scenes, dual-camera; gitignored)
+  eval_scene_1_blue_target/      # Scene 1: blue target, baseline
+  eval_scene_2_with_distractor/  # Scene 2: + green distractor
+  eval_scene_3_visual_perturbation/ # Scene 3: VLA cam Y-shift + dim light
+  eval_scene_4_target_shift/     # Scene 4: target off convergence point
+  eval_scene_5_multi_distractor/ # Scene 5: 2 distractors (green + yellow)
+  eval_scene_6_bright_light/     # Scene 6: bright ambient + strong directional
+  eval_scene_7_camera_elevation/ # Scene 7: VLA cam elevated
+  eval_scene_8_compound/         # Scene 8: distractor + VLA cam Y-shift
   eval_summary.json              # Structured evaluation report
 stage3/                          # Stage 3: Go2 PPO (RL track, isolated from VLA code)
   go2_env.py                     # Vendored Go2Env + camera_cfg support (pre-build camera)
@@ -281,20 +289,29 @@ OpenVLA denormalization does NOT apply thresholding - just rescales.
 | convergence_threshold | 0.05m | |
 | convergence_patience | 30 steps | |
 
-## Stage 2 Results (openvla-mcx-card, bridge_orig)
+## Stage 2 Results (openvla-mcx-card, bridge_orig) - 8-scene dual-camera re-execution (2026-07-25)
 
-| Scene | Task | Closest Approach | Final Touch Dist | Z Lift | Result |
-|-------|------|-----------------|------------------|--------|--------|
-| eval_scene_1_blue_target | Pick up blue block | 12.1cm @ step 180 | 35.0cm | -0.01cm | FAIL |
-| eval_scene_2_with_distractor | Pick up blue block | 14.7cm @ step 160 | 35.5cm | -0.19cm | FAIL |
-| eval_scene_3_visual_perturbation | Pick up blue block | 14.4cm @ step 180 | 27.3cm | -0.01cm | FAIL |
+| Scene | Axis | Final Touch Dist | Z Lift | Result |
+|-------|------|------------------|--------|--------|
+| eval_scene_1_blue_target | baseline | 35.6cm | -0.01cm | FAIL |
+| eval_scene_2_with_distractor | single distractor | 34.9cm | -0.01cm | FAIL |
+| eval_scene_3_visual_perturbation | VLA cam Y-shift + dim | 27.7cm | -0.11cm | FAIL |
+| eval_scene_4_target_shift | target off convergence pt | 267.4cm | -0.01cm | FAIL |
+| eval_scene_5_multi_distractor | 2 distractors (clutter) | 34.7cm | -0.01cm | FAIL |
+| eval_scene_6_bright_light | bright ambient + dir | 34.6cm | -0.01cm | FAIL |
+| eval_scene_7_camera_elevation | VLA cam elevated | 14.9cm | -0.02cm | FAIL |
+| eval_scene_8_compound | distractor + cam Y-shift | 18.6cm | -0.02cm | FAIL |
 
-**Key Findings (mcx-card model)**:
-1. **Approach-then-diverge pattern**: Model approaches block to ~12-15cm (step 160-180), then diverges away to ~27-35cm and stays there.
-2. **Convergence to wrong location**: Model outputs near-zero actions after reaching its "believed" target. Finger converges to ~(0.25, 0.01, 0.07) in scenes 1&2, ~(0.37, 0.07, 0.29) in scene 3.
-3. **Spatial bias**: Similar to openvla-7b but with different convergence points. The mcx-card fine-tuning did NOT fix the fundamental spatial bias.
-4. **Scene 3 interesting**: Camera Y-shift caused different convergence point (27cm vs 35cm). Brief block lift observed at step 320 (Z+0.44cm) — arm may have touched block.
-5. **Gripper always open**: Model consistently outputs gripper=1.0 (open in bridge_orig convention). GripperController state machine keeps gripper open during APPROACH state since finger never gets within grasp_dist (6cm).
+(Original 3-scene run 2026-07-19 reproduced: scenes 1/2/3 touch dist 35.0/35.5/27.3cm -> 35.6/34.9/27.7cm. Approach-then-diverge at step ~160-180, unchanged.)
+
+**Key Findings (mcx-card model, 8-scene)**:
+1. **Approach-then-diverge pattern**: Model approaches the block (step 160-180) then diverges and plateaus. All 8 scenes FAIL pick-and-lift (z_lift ≈ 0, gripper never closes).
+2. **Camera perturbation brings the arm CLOSER** (NEW): scenes with a shifted/elevated VLA cam end up much closer to the block — scene 7 (elevation) 14.9cm, scene 8 (compound, Y-shift) 18.6cm, scene 3 (Y-shift+dim) 27.7cm — vs ~35cm for the unperturbed baseline (scenes 1/2/5/6). Camera shifts alter the model's convergence point (toward the block here), reproducing the scene-3 effect at 8-scene scale.
+3. **Target off the convergence point diverges wildly** (NEW): scene 4 (target moved to (0.65,0.05), off the model's natural (0.57,-0.08) convergence point) diverges to 267cm — the model wanders far when the target is not at its biased convergence location.
+4. **Distractors/clutter/lighting have little effect**: scenes 2/5 (distractors) and 6 (bright light) match the baseline ~35cm — the model ignores visual clutter and lighting, converging to the same biased point.
+5. **Spatial bias unchanged**: mcx-card fine-tuning did NOT fix the fundamental spatial bias; the model converges to its biased location regardless of the actual target.
+6. **Gripper always open**: Model outputs gripper=1.0 (bridge_orig "open"). GripperController keeps gripper open during APPROACH since the finger never gets within grasp_dist (6cm).
+7. **Dual-camera verified (no image viewing)**: verify_stage2.py exit 0 — 8 wide MP4s (640×480) + 8 vla-view MP4s (224×224), 1000 frames each; wide keyframe blue-block detected in all 8 (block 81x smaller in wide than vla = pulled back); VLA inference uses ONLY the 224×224 cam (wide cam render-only, model input unchanged).
 
 **Stage 2 API Discovery**: Genesis lighting API uses `gs.options.VisOptions(ambient_light=(R,G,B), lights=[DirectionalLight(...)])` passed to `gs.Scene(vis_options=...)`.
 

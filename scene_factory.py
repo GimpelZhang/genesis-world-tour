@@ -22,6 +22,22 @@ from genesis.options.vis import DirectionalLight
 # ==================== 场景配置 ====================
 # Key: block placed at model convergence point (0.57, -0.08, 0.22)
 # Task instruction matches mcx-card fine-tuning
+#
+# Stage 2 (re-exec): 8 scenes systematically varying robustness axes
+#   (baseline / distractor / visual-perturbation / spatial-shift / clutter /
+#    bright-light / camera-elevation / compound). Wide human-view camera is
+#    constant across all scenes (render-only); only the VLA cam perturbs.
+
+# Wide human-view camera (for the SAVED MP4 - NOT the VLA input image).
+# Matches Stage 1 dual-camera config (commit ef889b1): pulled back + elevated so the
+# saved MP4 shows the full robot body, table, and block. Render-only, physics unchanged.
+# Constant across all scenes (human view does NOT perturb with the scene).
+WIDE_CAMERA_DEFAULT = {
+    "pos": (2.2, 1.6, 1.7),
+    "lookat": (0.4, 0.0, 0.35),
+    "res": (640, 480),
+    "fov": 45,
+}
 
 SCENE_1 = {
     "name": "eval_scene_1_blue_target",
@@ -33,6 +49,7 @@ SCENE_1 = {
         "color": (0.0, 0.0, 1.0),     # 蓝色
     },
     # table, camera, lighting use defaults
+    # [axis: baseline]
 }
 
 SCENE_2 = {
@@ -52,6 +69,7 @@ SCENE_2 = {
             "color": (0.0, 1.0, 0.0),   # 绿色，视觉上更显眼
         },
     ],
+    # [axis: single distractor robustness]
 }
 
 SCENE_3 = {
@@ -71,12 +89,111 @@ SCENE_3 = {
         "ambient_light": (0.15, 0.15, 0.15),   # 暗光环境
         "directional_intensity": 0.3,           # 主光源减弱
     },
+    # [axis: visual perturbation (camera Y-shift + dim light)]
+}
+
+SCENE_4 = {
+    "name": "eval_scene_4_target_shift",
+    "task_instruction": "Pick up the blue block and place it on the target",
+    "target": {
+        "type": "box",
+        "pos": (0.65, 0.05, 0.22),   # Off convergence point (+8cm X, +13cm Y)
+        "size": (0.04, 0.04, 0.04),
+        "color": (0.0, 0.0, 1.0),     # 蓝色
+    },
+    "camera": {
+        "sensor_pos": (1.0, 0.0, 0.5),
+        "sensor_lookat": (0.65, 0.05, 0.22),   # VLA cam follows the shifted target
+    },
+    # [axis: spatial generalization - target off the model's convergence point]
+}
+
+SCENE_5 = {
+    "name": "eval_scene_5_multi_distractor",
+    "task_instruction": "Pick up the blue block and place it on the target",
+    "target": {
+        "type": "box",
+        "pos": (0.57, -0.08, 0.22),   # Convergence point
+        "size": (0.04, 0.04, 0.04),
+        "color": (0.0, 0.0, 1.0),     # 蓝色
+    },
+    "distractors": [
+        {
+            "type": "box",
+            "pos": (0.48, 0.08, 0.23),  # 绿色干扰物 (左上)
+            "size": (0.06, 0.06, 0.06),
+            "color": (0.0, 1.0, 0.0),
+        },
+        {
+            "type": "box",
+            "pos": (0.68, -0.18, 0.23), # 黄色干扰物 (右下)
+            "size": (0.05, 0.05, 0.05),
+            "color": (1.0, 0.9, 0.0),
+        },
+    ],
+    # [axis: clutter robustness - multiple distractors]
+}
+
+SCENE_6 = {
+    "name": "eval_scene_6_bright_light",
+    "task_instruction": "Pick up the blue block and place it on the target",
+    "target": {
+        "type": "box",
+        "pos": (0.57, -0.08, 0.22),   # Convergence point
+        "size": (0.04, 0.04, 0.04),
+        "color": (0.0, 0.0, 1.0),     # 蓝色
+    },
+    "lighting": {
+        "ambient_light": (0.4, 0.4, 0.4),    # 强环境光
+        "directional_intensity": 1.2,         # 主光源增强
+    },
+    # [axis: bright-light robustness]
+}
+
+SCENE_7 = {
+    "name": "eval_scene_7_camera_elevation",
+    "task_instruction": "Pick up the blue block and place it on the target",
+    "target": {
+        "type": "box",
+        "pos": (0.57, -0.08, 0.22),   # Convergence point
+        "size": (0.04, 0.04, 0.04),
+        "color": (0.0, 0.0, 1.0),     # 蓝色
+    },
+    "camera": {
+        "sensor_pos": (1.0, 0.0, 0.85),       # 相机抬高 (elevation +0.35m)
+        "sensor_lookat": (0.57, -0.08, 0.22),  # lookat 不变
+    },
+    # [axis: camera elevation robustness - higher viewing angle]
+}
+
+SCENE_8 = {
+    "name": "eval_scene_8_compound",
+    "task_instruction": "Pick up the blue block and place it on the target",
+    "target": {
+        "type": "box",
+        "pos": (0.57, -0.08, 0.22),   # Convergence point
+        "size": (0.04, 0.04, 0.04),
+        "color": (0.0, 0.0, 1.0),     # 蓝色
+    },
+    "distractors": [
+        {
+            "type": "box",
+            "pos": (0.50, 0.05, 0.23),
+            "size": (0.06, 0.06, 0.06),
+            "color": (0.0, 1.0, 0.0),   # 绿色干扰物
+        },
+    ],
+    "camera": {
+        "sensor_pos": (1.0, -0.25, 0.6),      # + camera Y-shift
+        "sensor_lookat": (0.57, -0.08, 0.2),
+    },
+    # [axis: compound perturbation (distractor + camera shift)]
 }
 
 
 def get_all_scene_configs():
-    """返回所有场景配置列表。"""
-    return [SCENE_1, SCENE_2, SCENE_3]
+    """返回所有 8 个场景配置列表。"""
+    return [SCENE_1, SCENE_2, SCENE_3, SCENE_4, SCENE_5, SCENE_6, SCENE_7, SCENE_8]
 
 
 # ==================== 场景构建 ====================
@@ -177,11 +294,25 @@ def build_scene_from_config(config):
 
     # --- 9. 配置相机传感器 ---
     # Stage 1 V3 defaults: pos=(1.0, 0.0, 0.5), lookat=(0.57, -0.08, 0.22)
+    # This is the VLA input camera - perturbs per-scene but is the ONLY image fed to the model.
     cam = scene.add_camera(
         res=(224, 224),
         pos=cam_opt.get("sensor_pos", (1.0, 0.0, 0.5)),
         lookat=cam_opt.get("sensor_lookat", (0.57, -0.08, 0.22)),
         up=(0, 0, 1),
+    )
+
+    # --- 9b. 宽视角人类视图相机 (saved MP4, render-only) ---
+    # Stage 1 dual-camera config (commit ef889b1): pulled back + elevated so the saved MP4
+    # shows the full robot body, table, and block. NOT the VLA input image (that cam above is
+    # unchanged). Constant across scenes (WIDE_CAMERA_DEFAULT); per-scene override optional.
+    wide_cam_opt = config.get("wide_camera", WIDE_CAMERA_DEFAULT)
+    wide_cam = scene.add_camera(
+        res=wide_cam_opt.get("res", WIDE_CAMERA_DEFAULT["res"]),
+        pos=wide_cam_opt.get("pos", WIDE_CAMERA_DEFAULT["pos"]),
+        lookat=wide_cam_opt.get("lookat", WIDE_CAMERA_DEFAULT["lookat"]),
+        up=(0, 0, 1),
+        fov=wide_cam_opt.get("fov", WIDE_CAMERA_DEFAULT["fov"]),
     )
 
     # --- 10. 构建场景 ---
@@ -221,6 +352,8 @@ def build_scene_from_config(config):
         "target_entity": target_entity,
         "distractors": distractors,
         "cam": cam,
+        "wide_cam": wide_cam,
+        "wide_camera": wide_cam_opt,
         "target_pos": target_pos,
         "target_z_init": tgt["pos"][2],
         "motors_dof": motors_dof,
