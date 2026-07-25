@@ -373,7 +373,11 @@ OpenVLA denormalization does NOT apply thresholding - just rescales.
 ## Git History
 
 ```
-feature-stage4 branch (Stage 4: cloth a9807eb, sponge ad4cfcc)
+feature-stage4 branch (Stage 4: cloth a9807eb, sponge ad4cfcc, glass a1c310f)
+  a1c310f Stage 4: add transparent glass+water SPH rigid-fluid knockover demo
+  30c22ec Stage 4 sponge: lengthen squeeze video to 6s (3-phase 180-step + slow release)
+  3cdd5cb Stage 4 sponge: transparent tray walls + side camera for visible compression
+  afc06d2 docs: add sponge commit to CLAUDE.md git history
   ad4cfcc Stage 4: add yellow PBD.Elastic sponge squeeze demo (3D volumetric soft-body)
   4c9adc1 Stage 4: pivot demo goal to cloth deformation (fold/wrinkle) for soft-body showcase
   1908ca0 Stage 4: give the cloth an explicit red surface for visual identifiability
