@@ -392,7 +392,8 @@ OpenVLA denormalization does NOT apply thresholding - just rescales.
 ## Git History
 
 ```
-feature-stage1-output branch (Stage 1: wide human-view camera ef889b1; branched from feature-stage4)
+feature-stage1-output branch (Stage 1: wide human-view camera ef889b1; Stage 2: 8-scene dual-cam 441b6c0; branched from feature-stage4)
+  441b6c0 Stage 2: 8-scene dual-camera batch eval (wide human-view + VLA-view MP4s)
   ef889b1 Stage 1: add wide human-view camera for saved MP4 (VLA input cam unchanged)
 
 feature-stage4 branch (Stage 4: cloth a9807eb, sponge ad4cfcc, glass a1c310f + recon 457b450)
