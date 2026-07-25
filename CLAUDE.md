@@ -375,6 +375,9 @@ OpenVLA denormalization does NOT apply thresholding - just rescales.
 ## Git History
 
 ```
+feature-stage1-output branch (Stage 1: wide human-view camera ef889b1; branched from feature-stage4)
+  ef889b1 Stage 1: add wide human-view camera for saved MP4 (VLA input cam unchanged)
+
 feature-stage4 branch (Stage 4: cloth a9807eb, sponge ad4cfcc, glass a1c310f + recon 457b450)
   457b450 Stage 4 glass: render SPH water as smooth surface (vis_mode=recon) instead of particle balls
   a1c310f Stage 4: add transparent glass+water SPH rigid-fluid knockover demo
