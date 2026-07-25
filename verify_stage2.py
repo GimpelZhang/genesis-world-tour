@@ -49,7 +49,14 @@ def ffprobe_video(path):
             if "=" in line:
                 k, v = line.split("=", 1)
                 d[k] = v
-        return int(d.get("width", 0)), int(d.get("height", 0)), int(d.get("nb_frames", 0)), d.get("codec_name", "")
+
+        def _int(v):
+            try:
+                return int(v)
+            except (TypeError, ValueError):
+                return 0  # nb_frames can be "N/A" on some MP4/FFmpeg builds
+
+        return _int(d.get("width", 0)), _int(d.get("height", 0)), _int(d.get("nb_frames", 0)), d.get("codec_name", "")
     except Exception as e:
         return None
 
@@ -142,7 +149,7 @@ def main():
         wk = sorted(glob.glob(wide_kf))
         vk = sorted(glob.glob(vla_kf))
         if not wk or not vk:
-            failures.append(f"{scene}: missing mid keyframes (frame_2_*/frame_vlaview_2_*)")
+            failures.append(f"{scene}: missing step-0 keyframes (frame_0_*/frame_vlaview_0_*)")
         else:
             w_img = cv2.imread(wk[0])
             v_img = cv2.imread(vk[0])

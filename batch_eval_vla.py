@@ -206,10 +206,13 @@ def run_single_scene(model, processor, config, output_dir, max_steps=1000):
     trajectory = []
     task_success = False
     success_step = None
+    success_type = "none"   # "gripper_touch" | "z_lift" | "none" (which success trigger fired)
     lift_threshold = 0.08  # Z-lift threshold for pick-and-lift success
+    step_idx = -1           # guard: defined if loop body never runs (--steps 0 edge case)
 
     # Track finger center for gripper touch detection
     prev_finger_center = (left_finger.get_pos().cpu().numpy() + right_finger.get_pos().cpu().numpy()) / 2.0
+    finger_center = prev_finger_center.copy()  # init: defined if loop never runs (--steps 0 edge case)
 
     for step_idx in range(max_steps):
         # Render observation
@@ -350,6 +353,7 @@ def run_single_scene(model, processor, config, output_dir, max_steps=1000):
         if touched and not task_success:
             task_success = True
             success_step = step_idx
+            success_type = "gripper_touch"
             print(f"  *** TASK SUCCESS (touch) at step {step_idx}! ***")
             print(f"      Gripper touched block! Distance: {touch_dist*100:.1f}cm")
             print(f"      Z lift: {z_lift*100:.2f}cm")
@@ -358,6 +362,7 @@ def run_single_scene(model, processor, config, output_dir, max_steps=1000):
         if z_lift > lift_threshold and not task_success:
             task_success = True
             success_step = step_idx
+            success_type = "z_lift"
             print(f"  *** TASK SUCCESS (lift) at step {step_idx}! ***")
             print(f"      Z lift: {z_lift*100:.2f}cm > {lift_threshold*100:.0f}cm threshold")
 
@@ -408,7 +413,9 @@ def run_single_scene(model, processor, config, output_dir, max_steps=1000):
         print(f"  Video (wide): {video_path} ({len(wide_frames)} frames, "
               f"{wide_res[0]}x{wide_res[1]})")
     else:
-        print(f"  WARNING: Wide video writer failed")
+        if writer.isOpened():
+            writer.release()  # opened but no frames - release handle to avoid FD leak
+        print(f"  WARNING: Wide video writer failed (frames={len(wide_frames)})")
         video_path = None
 
     # Video - VLA-view (the model's 224x224 input image, for record/verification)
@@ -420,17 +427,23 @@ def run_single_scene(model, processor, config, output_dir, max_steps=1000):
         vla_writer.release()
         print(f"  Video (vla-view): {vla_video_path} ({len(frames)} frames, 224x224)")
     else:
-        print(f"  WARNING: VLA-view video writer failed")
+        if vla_writer.isOpened():
+            vla_writer.release()  # opened but no frames - release handle to avoid FD leak
+        print(f"  WARNING: VLA-view video writer failed (frames={len(frames)})")
         vla_video_path = None
 
     # Keyframes - wide + vla-view (pixel-verifiable without viewing images)
-    keyframe_indices = [0, total_steps // 4, total_steps // 2, 3 * total_steps // 4, total_steps - 1]
-    keyframe_indices = sorted(set(min(i, len(frames) - 1) for i in keyframe_indices))
-    for i, idx in enumerate(keyframe_indices):
-        cv2.imwrite(str(out / f"frame_{i}_{idx:04d}.png"),
-                    cv2.cvtColor(wide_frames[idx], cv2.COLOR_RGB2BGR))
-        cv2.imwrite(str(out / f"frame_vlaview_{i}_{idx:04d}.png"),
-                    cv2.cvtColor(frames[idx], cv2.COLOR_RGB2BGR))
+    # Guard: only generate if the loop actually produced frames (--steps 0 edge case)
+    if total_steps > 0 and len(frames) > 0 and len(wide_frames) > 0:
+        keyframe_indices = [0, total_steps // 4, total_steps // 2, 3 * total_steps // 4, total_steps - 1]
+        keyframe_indices = sorted(set(min(i, len(frames) - 1) for i in keyframe_indices))
+        for i, idx in enumerate(keyframe_indices):
+            cv2.imwrite(str(out / f"frame_{i}_{idx:04d}.png"),
+                        cv2.cvtColor(wide_frames[idx], cv2.COLOR_RGB2BGR))
+            cv2.imwrite(str(out / f"frame_vlaview_{i}_{idx:04d}.png"),
+                        cv2.cvtColor(frames[idx], cv2.COLOR_RGB2BGR))
+    else:
+        print(f"  WARNING: no frames captured (total_steps={total_steps}) - skipping keyframes")
 
     # Trajectory
     traj_path = out / "trajectory.json"
@@ -448,7 +461,7 @@ def run_single_scene(model, processor, config, output_dir, max_steps=1000):
         "total_steps": total_steps,
         "task_success": task_success,
         "success_step": success_step,
-        "success_type": "gripper_touch" if (task_success and success_step is not None) else "none",
+        "success_type": success_type,
         "target_z_init": target_z_init,
         "final_target_z": float(block_pos_final[2]),
         "z_lift": float(final_z_lift),
