@@ -1,23 +1,26 @@
 #!/usr/bin/env python3
 """Stage 4 automated verification gate. No image viewing required.
 
-Validates BOTH Stage 4 demos:
-  (A) Red PBD cloth deformation demo  -> diagnostics/
+Validates ALL THREE Stage 4 demos:
+  (A) Red PBD cloth deformation demo        -> diagnostics/
   (B) Yellow PBD.Elastic sponge squeeze demo -> diagnostics_sponge/
+  (C) Transparent glass + SPH water knockover -> diagnostics_glass/
 
 For each demo, hard gates:
   1. MP4 structural integrity (ffprobe: codec in whitelist, duration>0, size>50KB).
   2. JSON log schema (frames[] non-empty, summary{} with required keys).
-  3. Physical integrity: max_penetration_depth <= tolerance (no excessive penetration).
-  4. Deformation observed: demo-specific metric >= threshold
-       - cloth : final Z-range >= 3 cm (visible folding)
-       - sponge: max pure particle deformation >= 1.5 cm (visible squeeze)
-  5. report.md present.
+  3. Demo-specific numeric gates:
+       - cloth : max_penetration <= tolerance; final Z-range >= 3 cm (visible folding)
+       - sponge: max_penetration <= tolerance; max pure deformation >= 1.5 cm (squeeze)
+       - glass : water_table_fraction_end >= 20% (spill); cup_tilt_max >= 70 deg (knockover);
+                 physically_valid (glass not launched, water not exploded)
+  4. report.md present.
 
-Exit 0 = ALL hard gates pass for BOTH demos, 1 = any hard gate fails.
+Exit 0 = ALL hard gates pass for the selected demo(s), 1 = any hard gate fails.
 
 Run:
-  python stage4/verify_stage4.py                 # verifies both (diagnostics/ + diagnostics_sponge/)
+  python stage4/verify_stage4.py                 # verifies all three
+  python stage4/verify_stage4.py --demo glass    # glass only
   python stage4/verify_stage4.py --demo sponge   # sponge only
   python stage4/verify_stage4.py --demo cloth    # cloth only
 """
@@ -45,6 +48,12 @@ SPONGE_MP4_FILES = [
     "squeeze_phase_3_release.mp4",
     "squeeze_full_sequence.mp4",
 ]
+GLASS_MP4_FILES = [
+    "glass_phase_1_approach.mp4",
+    "glass_phase_2_knockover.mp4",
+    "glass_phase_3_spill.mp4",
+    "glass_full_sequence.mp4",
+]
 
 # Per-demo configuration. Each demo writes a complete JSON summary, so all numeric
 # gates read from the summary (report.md is a presence gate + best-effort fallback).
@@ -70,6 +79,18 @@ DEMOS = {
         "deform_key": "max_pure_deformation_m",
         "deform_threshold": 0.015,  # 1.5 cm sponge squeeze
         "deform_label": "sponge max pure deformation (squeeze)",
+    },
+    "glass": {
+        "output_dir": "diagnostics_glass",
+        "mp4_files": GLASS_MP4_FILES,
+        "json_name": "glass_water_log.json",
+        "json_keys": ("water_table_fraction_end", "cup_tilt_max_deg", "physically_valid"),
+        # glass uses spill + knockover + sanity gates (NOT penetration/deformation):
+        "spill_key": "water_table_fraction_end",
+        "spill_threshold": 0.20,        # >=20% of water on the table
+        "tilt_key": "cup_tilt_max_deg",
+        "tilt_threshold_deg": 70.0,     # glass tipped >= 70 deg
+        "sanity_key": "physically_valid",
     },
 }
 
@@ -195,6 +216,41 @@ def verify_numeric(output_dir, json_data, cfg, demo_name):
     def resolve(key):
         return summary.get(key, report.get(key))
 
+    # --- glass demo: spill + knockover + sanity gates (no penetration/deformation) ---
+    if demo_name == "glass":
+        ok = True
+        spill = resolve(cfg["spill_key"])
+        tilt = resolve(cfg["tilt_key"])
+        sanity = resolve(cfg["sanity_key"])
+        if spill is None:
+            print(f"FAIL {cfg['spill_key']} not found"); return False
+        if tilt is None:
+            print(f"FAIL {cfg['tilt_key']} not found"); return False
+        if sanity is None:
+            print(f"FAIL {cfg['sanity_key']} not found"); return False
+        print(f"water_table_fraction_end = {spill*100:.1f}%  "
+              f"(threshold >= {cfg['spill_threshold']*100:.0f}%)")
+        if spill >= cfg["spill_threshold"]:
+            print("PASS water spilled out of the glass")
+        else:
+            print("FAIL water did not spill enough"); ok = False
+        print(f"cup_tilt_max = {tilt:.1f} deg  (threshold >= {cfg['tilt_threshold_deg']:.0f} deg)")
+        if tilt >= cfg["tilt_threshold_deg"]:
+            print("PASS glass knocked over")
+        else:
+            print("FAIL glass not knocked over enough"); ok = False
+        print(f"physically_valid = {sanity}")
+        if bool(sanity):
+            print("PASS physically valid (glass not launched, water not exploded)")
+        else:
+            print("FAIL physical sanity (glass launched or water exploded)"); ok = False
+        # report.md presence gate
+        if not os.path.exists(os.path.join(output_dir, "report.md")):
+            print("FAIL report.md not found"); ok = False
+        else:
+            print("PASS report.md present")
+        return ok
+
     ok = True
 
     # --- hard gate: penetration within tolerance (physical integrity) ---
@@ -266,14 +322,14 @@ def verify_one(demo_name, output_override=None):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Stage 4 verification gate (cloth + sponge)")
-    parser.add_argument("--demo", choices=["cloth", "sponge", "all"], default="all",
+    parser = argparse.ArgumentParser(description="Stage 4 verification gate (cloth + sponge + glass)")
+    parser.add_argument("--demo", choices=["cloth", "sponge", "glass", "all"], default="all",
                         help="Which demo to verify (default: all)")
     parser.add_argument("--output_dir", type=str, default=None,
                         help="Override output dir for the selected demo")
     args = parser.parse_args()
 
-    demos = ["cloth", "sponge"] if args.demo == "all" else [args.demo]
+    demos = ["cloth", "sponge", "glass"] if args.demo == "all" else [args.demo]
     results = {}
     for d in demos:
         # --output_dir only applies when a single demo is selected

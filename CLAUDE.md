@@ -9,10 +9,11 @@ End-to-end VLA (Vision-Language-Action) model closed-loop simulation using **Ope
 - Stage 1 (single-scene reach demo) - functional.
 - Stage 2 (3-scene VLA batch eval) - complete, 0/3 success (spatial bias: model converges ~27-35cm from block).
 - Stage 3 (Go2 PPO, 2048 envs × 100 iters) - complete. Reward −0.179 -> +13.24; epoch 0/50/100 MP4s delivered.
-- Stage 4 (Franka rigid-deformable soft-body) - complete, TWO demos:
+- Stage 4 (Franka rigid-deformable + rigid-fluid) - complete, THREE demos:
   - **Cloth** (PBD.Cloth, 2D): red cloth flat on raised table; 4-phase interaction (approach -> press -> sweep-fold -> poke-drag) buckles/folds it. cloth Z-range 0 -> 14.45 cm (folds), 0 penetration.
   - **Sponge** (PBD.Elastic, 3D volumetric): yellow sponge (tetrahedralized box) in a 4-wall tray on the table; 3-phase (approach -> press -> slow shallow release) squeeze, 180 steps = 6s video. Height 5.52 -> ~3 cm (press, ≈2.3 cm compression) -> ~6 cm (release recovery); max pure particle deformation ≈14-16 cm, RMS ≈6 cm, 5 mm table penetration (within 8 mm tolerance), 0 finger penetration. FEM.Solid needs IPC (unreachable) so PBD.Elastic is the only volumetric path.
-  - Both: verify_stage4.py exit 0 (MP4 + JSON + penetration + deformation hard gates).
+  - **Glass+Water** (SPH rigid-fluid): transparent glass (URDF, 5 box collision, 20cm tall, 3 kg) holds half-cup SPH water (gs.materials.SPH.Liquid); Franka bumps the -X rim -> glass tips +X -> water spills. Rigid-SPH coupling (LegacyCouplerOptions rigid_sph=True, on by default). dt=4e-4 (SPH stable), particle_size=0.015, stiffness=5000/mu=0.01 (calm water). Push = Jacobian-based kinematic (delta_q=pinv(J[:3][:,motors])@delta_ee) -- fresh IK is inconsistent/penetrating, PD gravity-sags and won't track; 3 kg glass + immediate retract keep the tip from launching the glass off the table; transparent backstop contains it. 3-phase (descent -> knockover push+retract -> spill), 180 frames = 6s. tilt≈175° (knocked over) + spill≈71% + sanity (glass on table z≈0.45, water 99pct<1.5m). verify_stage4.py --demo glass exit 0.
+  - All three: verify_stage4.py exit 0 (MP4 + JSON + demo-specific hard gates).
 
 > Stage 3 is a separate RL track (Unitree Go2 quadruped, no VLA). It lives entirely under `stage3/` and must NOT affect Stage 1/2.
 > Stage 4 (rigid-deformable coupling) lives under `stage4/` and must NOT affect Stage 1/2/3.
@@ -59,14 +60,17 @@ bash run_in_env.sh <script> [args]
 bash gradient_test.sh
 ```
 
-### Stage 4: Franka soft-body demos (cloth + sponge)
+### Stage 4: Franka soft-body + rigid-fluid demos (cloth + sponge + glass)
 ```bash
 cd stage4
 # Cloth (PBD.Cloth, 2D): red cloth fold/wrinkle
 python cloth_grasp_demo.py --steps 200 --output_dir diagnostics   # 4-phase deformation (approach/press/sweep/poke) + 4 MP4s + JSON + report
 # Sponge (PBD.Elastic, 3D volumetric): yellow sponge squeeze
 python sponge_squeeze_demo.py --steps 180 --output_dir diagnostics_sponge  # 3-phase (approach/press/release) + 4 MP4s (6s) + JSON + report
-python verify_stage4.py                  # no-image objective gate for BOTH demos (exit 0 = pass)
+# Glass+Water (SPH rigid-fluid): transparent glass of water knocked over
+python glass_water_demo.py --frames 180 --output_dir diagnostics_glass  # 3-phase (descent/knockover/spill) + 4 MP4s (6s) + JSON + report
+python verify_stage4.py                  # no-image objective gate for ALL THREE demos (exit 0 = pass)
+python verify_stage4.py --demo glass     # glass only
 python verify_stage4.py --demo sponge    # sponge only
 python verify_stage4.py --demo cloth     # cloth only
 ```
@@ -94,13 +98,16 @@ stage3/                          # Stage 3: Go2 PPO (RL track, isolated from VLA
   gradient_test.sh               # VRAM scaling probe (256/512/1024/2048 envs)
   logs/go2-walking/              # CHECKPOINTS + cfgs.pkl + TB events (gitignored)
   rl_visualizations/             # epoch 0/50/100 MP4s (gitignored)
-stage4/                          # Stage 4: Franka + PBD soft-body (cloth 2D + sponge 3D) (isolated)
+stage4/                          # Stage 4: Franka + PBD soft-body (cloth 2D + sponge 3D) + SPH rigid-fluid (glass) (isolated)
   cloth_grasp_demo.py            # Cloth demo (PBD.Cloth, 2D): IPC->PBD fallback, incremental IK, cdist metric
   sponge_squeeze_demo.py         # Sponge demo (PBD.Elastic, 3D volumetric): tetrahedralized box, 4-wall tray, squeeze
-  verify_stage4.py               # No-image verification gate for BOTH demos (ffprobe + JSON + penetration + deformation)
+  glass_water_demo.py            # Glass+water demo (SPH.Liquid rigid-fluid): URDF glass, Jacobian kinematic push, knockover+spill
+  glass_cup.urdf                 # Procedural transparent glass (5 box collision: bottom+4 walls, 20cm tall, 3 kg)
+  verify_stage4.py               # No-image verification gate for ALL THREE demos (ffprobe + JSON + demo-specific gates)
   meshes/cloth.obj               # Procedural 16x16 cloth (256 verts, committed)
   diagnostics/                   # Cloth MP4s + penetration JSON + report.md (gitignored)
   diagnostics_sponge/            # Sponge MP4s + deform JSON + report.md (gitignored)
+  diagnostics_glass/             # Glass MP4s + spill/knockover JSON + report.md (gitignored)
 ```
 
 ## Critical API Gotchas (genesis-world 1.2.2)
@@ -174,6 +181,19 @@ Verified during Stage 3 execution. See `Complete_Stage_3.md` §3-§9 for full pi
 - **Inference policy wants the FULL TensorDict**: `action = policy(obs)`, NOT `policy(obs["policy"])` (`MLPModel.get_latent` indexes obs by group name itself).
 - **ffprobe reports `mp4v` fourcc as `mpeg4`**: codec whitelist must include both `mp4v` and `mpeg4`.
 - **Background bash tasks don't inherit conda/profile**: source conda + genesis env inline, or use `run_in_env.sh`.
+
+### 7. Stage 4 / SPH rigid-fluid Gotchas (genesis 1.2.2)
+
+Verified during Stage 4 glass+water execution. See `Complete_Stage_4.md` §14 for the full pitfall log.
+
+- **Rigid-SPH coupling is ON by default**: `gs.options.LegacyCouplerOptions(rigid_sph=True)` (no need to enable). `gs.materials.SPH.Liquid(rho, stiffness, exponent, mu, gamma, sampler)` is the fluid; `gs.morphs.Box` + material -> SPHEntity (particles sampled on a regular grid). A rigid glass (URDF) holds the SPH water; knock it over -> water spills.
+- **SPH stable timestep <= 4e-4**: at dt=2e-3 the water EXPLODES (particles hit the domain bounds). Use `SimOptions(dt=4e-4)`. For a 6s video at 30 fps, render every K sim steps (`STEPS_PER_FRAME=28` -> ~2s sim over 180 frames).
+- **`set_dofs_position` (kinematic) per-step does NOT freeze other rigid bodies** (the glass still simulates -- it settles to rest on the table) BUT a kinematic push is INFINITELY STIFF and launches the glass off the table. `control_dofs_position` (PD) is compliant (no launch) but does NOT track a Jacobian +X target (gravity-sags, the finger drifts -X). -> The push uses a Jacobian-based KINEMATIC step (`delta_q = pinv(J[:3][:, motors]) @ delta_ee`) which tracks +X; a 3 kg glass + an immediate retract keep the tip from launching the glass off the table; a transparent backstop contains it.
+- **`inverse_kinematics(target, quat)` is INCONSISTENT across runs** (a larger +X push target sometimes yields a config whose finger never reaches the glass) and, without `init_qpos=`, returns a DIFFERENT joint solution whose forearm (link4) penetrates the glass and launches it. -> Use the Jacobian, not fresh IK, for the push.
+- **`get_jacobian(link)` is `(6, n_dofs)`** with rows 0:3 = LINEAR, 3:6 = angular. It is `(6, 15)` for the Franka but only the 7 arm columns (`J[:3][:, motors]`) must be pseudo-inverted -- inverting all 15 then dropping the 8 non-motor deltas moves the finger the WRONG way. Requires `morph.requires_jac_and_IK=True` on the URDF.
+- **The Franka wrist (link7) is bulky and inherently penetrates a 20cm glass when the finger reaches the rim** -- "碰倒" (knock over) is realized as a bump. Keep the arm HIGH (wrist clear of the glass) during the pre-roll so the water settles with the glass upright; the descent + push happen in the recorded PD/kinematic phases.
+- **SPH water explodes if the water box overlaps the glass bottom plate on spawn** (box z-min must be > plate top z) OR if the arm descends kinematically too fast (sudden motion perturbs SPH). Use a calm PD descent. `mu` (viscosity) REDUCES the stable dt -- keep mu=0.01; calm the water via low `stiffness` (5000) instead.
+- **Knockover metric**: `cup tilt = acos(1 - 2*(qx^2+qy^2))` from `glass.get_quat()`. **Spill metric**: `water_table_fraction` = particles with `z < table_top + 5mm`. Use the 99th-percentile water z (not max) for the sanity check -- a knockover legitimately splashes a few particles high.
 
 ## VLA Model Behavior
 

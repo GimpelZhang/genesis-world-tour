@@ -1,0 +1,12 @@
+<?xml version="1.0"?>
+<robot name="glass_cup"><link name="glass_link"><inertial><origin xyz="0 0 0.10" rpy="0 0 0"/><mass value="3.0"/><inertia ixx="0.0060" ixy="0.0" ixz="0.0" iyy="0.0060" iyz="0.0" izz="0.0020"/></inertial>
+    <collision name="bottom_col"><origin xyz="0.0 0.0 0.005" rpy="0 0 0"/><geometry><box size="0.1 0.1 0.01"/></geometry></collision>
+    <visual name="bottom_vis"><origin xyz="0.0 0.0 0.005" rpy="0 0 0"/><geometry><box size="0.1 0.1 0.01"/></geometry><material name="g"><color rgba="0.8 0.9 1.0 0.15"/></material></visual>
+    <collision name="wall_px_col"><origin xyz="0.045 0.0 0.105" rpy="0 0 0"/><geometry><box size="0.01 0.1 0.2"/></geometry></collision>
+    <visual name="wall_px_vis"><origin xyz="0.045 0.0 0.105" rpy="0 0 0"/><geometry><box size="0.01 0.1 0.2"/></geometry><material name="g"><color rgba="0.8 0.9 1.0 0.15"/></material></visual>
+    <collision name="wall_nx_col"><origin xyz="-0.045 0.0 0.105" rpy="0 0 0"/><geometry><box size="0.01 0.1 0.2"/></geometry></collision>
+    <visual name="wall_nx_vis"><origin xyz="-0.045 0.0 0.105" rpy="0 0 0"/><geometry><box size="0.01 0.1 0.2"/></geometry><material name="g"><color rgba="0.8 0.9 1.0 0.15"/></material></visual>
+    <collision name="wall_py_col"><origin xyz="0.0 0.045 0.105" rpy="0 0 0"/><geometry><box size="0.08 0.01 0.2"/></geometry></collision>
+    <visual name="wall_py_vis"><origin xyz="0.0 0.045 0.105" rpy="0 0 0"/><geometry><box size="0.08 0.01 0.2"/></geometry><material name="g"><color rgba="0.8 0.9 1.0 0.15"/></material></visual>
+    <collision name="wall_ny_col"><origin xyz="0.0 -0.045 0.105" rpy="0 0 0"/><geometry><box size="0.08 0.01 0.2"/></geometry></collision>
+    <visual name="wall_ny_vis"><origin xyz="0.0 -0.045 0.105" rpy="0 0 0"/><geometry><box size="0.08 0.01 0.2"/></geometry><material name="g"><color rgba="0.8 0.9 1.0 0.15"/></material></visual></link></robot>

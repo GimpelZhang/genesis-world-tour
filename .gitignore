@@ -20,3 +20,4 @@ __pycache__/
 
 # OMC state
 .omc/
+stage4/diagnostics_glass/
