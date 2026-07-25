@@ -42,6 +42,7 @@ CLOTH_MP4_FILES = [
 SPONGE_MP4_FILES = [
     "squeeze_phase_1_approach.mp4",
     "squeeze_phase_2_press.mp4",
+    "squeeze_phase_3_release.mp4",
     "squeeze_full_sequence.mp4",
 ]
 

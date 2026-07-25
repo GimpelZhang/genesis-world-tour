@@ -5,9 +5,10 @@ Goal: demonstrate Genesis World's soft-body (PBD volumetric elastic) capability 
 driving the Franka gripper down onto a yellow sponge and squeezing it. The sponge
 is a 3D PBD.Elastic body (tetrahedralized box) resting in a 4-wall tray on a raised
 table; the robot presses from above and the sponge deforms (compresses + bulges +
-indents). The demo ends at max compression -- a hold or release phase both cause
-the compressed sponge to escape the tray (sustained pressure extrudes it up/over
-the walls; release lets stored elastic energy bounce it out).
+indents), then a slow shallow release shows elastic recovery. A hold or a fast/full
+release both cause the compressed sponge to escape the tray (sustained pressure
+extrudes it up/over the walls; a fast release lets stored elastic energy bounce it
+out), so the release is slow + shallow (~0.8 mm/step) to relax quasi-statically.
 
 This is a NEW scene/object combination that complements (does NOT replace) the red
 PBD cloth demo in cloth_grasp_demo.py.
@@ -80,7 +81,8 @@ FINGER_FORCE = (np.array([-60.0, -60.0]), np.array([60.0, 60.0]))
 LINK7_X = 0.58
 LINK7_Y = -0.12
 APPROACH_Z = 0.60
-PRESS_Z = 0.508          # press depth (stable compression; demo ends here, no hold/release)
+PRESS_Z = 0.508          # press depth (stable compression; proven 50-step press)
+RELEASE_Z = 0.525        # slow shallow release (shows elastic recovery; shallow to avoid asymmetric-recovery tilt)
 
 # Thresholds (honest for PBD3D soft contact).
 DEFORM_THRESHOLD = 0.015          # 1.5cm pure deformation = visible squeeze
@@ -178,14 +180,12 @@ def sponge_stats(sponge):
 
 
 class SqueezeDemo:
-    """2-phase squeeze sequence: approach -> press (end at compression).
+    """3-phase squeeze sequence: approach -> press -> slow shallow release.
 
-    No hold and no release: BOTH cause the compressed sponge to escape the tray.
-    Holding at depth slowly extrudes the sponge up/over the walls; releasing lets
-    the stored elastic energy bounce the asymmetrically-compressed sponge out. The
-    press phase itself is stable (contained, measurable compression + deformation),
-    so the demo ends at max compression -- mirroring the cloth demo which also ends
-    mid-interaction.
+    No hold (sustained pressure extrudes the sponge up/over the walls). The release
+    is slow + shallow (~0.8 mm/step, lifts only ~4 cm) so the sponge relaxes
+    quasi-statically instead of bouncing out; a fast/full release escapes the tray.
+    180 steps @ 30 fps = 6 s video.
     """
 
     def __init__(self, scene, franka, sponge, cam, diag, total_steps):
@@ -199,17 +199,22 @@ class SqueezeDemo:
         franka.set_dofs_kv(FINGER_KV, self.fingers)
         franka.set_dofs_force_range(FINGER_FORCE[0], FINGER_FORCE[1], self.fingers)
 
-        # Phase split (default 80 = 30 approach + 50 press).
-        frac = np.array([30, 50]) / 80.0
+        # Phase split (default 180 = 80 approach + 50 press + 50 release).
+        # 180 steps @ 30 fps = 6 s video. Approach is slow (safe, no contact);
+        # press is the proven-stable 50-step squeeze; release is slow + shallow
+        # (lifts only ~4cm over 50 steps) so the sponge relaxes quasi-statically
+        # instead of bouncing out (a fast/full release escapes the tray).
+        frac = np.array([80, 50, 50]) / 180.0
         raw = np.maximum(1, (frac * total_steps).astype(int))
-        self.n = {"approach": int(raw[0]), "press": int(raw[1])}
+        self.n = {"approach": int(raw[0]), "press": int(raw[1]), "release": int(raw[2])}
         print(f"[Plan] steps={total_steps} approach={self.n['approach']} "
-              f"press={self.n['press']}")
+              f"press={self.n['press']} release={self.n['release']}")
 
         self.W, self.H, self.fps = 640, 480, 30
         self.writers = {
             "phase1": self._w("squeeze_phase_1_approach.mp4"),
             "phase2": self._w("squeeze_phase_2_press.mp4"),
+            "phase3": self._w("squeeze_phase_3_release.mp4"),
         }
         self.full = self._w("squeeze_full_sequence.mp4")
         self.frames_log = []
@@ -282,15 +287,25 @@ class SqueezeDemo:
         self.writers["phase1"].release()
 
         # Phase 2: press down onto sponge top (open fingers) -> sponge compresses.
-        # Demo ends at max compression (no hold/release: both cause escape).
         print("[Phase 2] press...")
         press = np.array([LINK7_X, LINK7_Y, PRESS_Z])
         for s in range(1, self.n["press"] + 1):
             self._ik(self._interp(approach, press, s / self.n["press"]), [0.04, 0.04],
                      phase=2, writer=self.writers["phase2"])
         self.writers["phase2"].release()
+
+        # Phase 3: slow shallow release -> sponge elastic recovery.
+        # Lifts only ~4 cm over 50 steps (~0.8 mm/step) so the sponge relaxes
+        # quasi-statically. A fast/full release lets stored elastic energy bounce
+        # the sponge out of the tray (escape) -- avoided by keeping it slow+shallow.
+        print("[Phase 3] release...")
+        release = np.array([LINK7_X, LINK7_Y, RELEASE_Z])
+        for s in range(1, self.n["release"] + 1):
+            self._ik(self._interp(press, release, s / self.n["release"]), [0.04, 0.04],
+                     phase=3, writer=self.writers["phase3"])
+        self.writers["phase3"].release()
         self.full.release()
-        print("[Video] 2 phase MP4s + full sequence saved.")
+        print("[Video] 3 phase MP4s + full sequence saved.")
 
         return self._finalize()
 
@@ -385,12 +400,12 @@ class SqueezeDemo:
 
 > 演示目标: 黄色海绵 (PBD.Elastic 三维体积柔性体) 在 Franka 机械臂夹爪从上至下挤压下形变,
 > 体现 Genesis World 三维柔性体 (体积弹性) 仿真能力。
-> 海绵置于 4 墙托盘内 (防止侧滑), 机械臂接近 -> 下压挤压 (演示于最大压缩处结束)。
+> 海绵置于 4 墙托盘内 (防止侧滑), 机械臂接近 -> 下压挤压 -> 缓慢释放 (弹性恢复)。
 
 | 指标 | 数值 | 判定 |
 |---|---|---|
 | 海绵初始高度 (rest) | {s['rest_height_m']*100:.2f} cm | 平铺基准 |
-| 海绵最终高度 (压缩后) | {s['final_height_m']*100:.2f} cm | 形变证据 |
+| 海绵最终高度 (释放恢复后) | {s['final_height_m']*100:.2f} cm | 弹性恢复证据 |
 | 最大纯形变位移 (pure_deformation) | {s['max_pure_deformation_cm']:.2f} cm | 形变证据 |
 | 最大纯形变 RMS | {mrms*100:.2f} cm | 形变证据 |
 | 形变阈值 (pure >= 1.5 cm) | {s['deform_threshold_m']*100:.1f} cm | {d_pass} |
@@ -400,8 +415,8 @@ class SqueezeDemo:
 | 物理一致性 (无过度穿透) | {pv_pass} | max_pen <= {PENETRATION_TOLERANCE*1000:.0f} mm |
 
 **物理引擎**: PBD.Elastic (FEM.Solid 需 IPC 不可达; PBD 是唯一可跑通的三维柔性体路径)
-**阶段步数**: approach={self.n['approach']} press={self.n['press']}
-**交互序列**: 接近 -> 下压挤压 (演示于最大压缩处结束; 保持/释放均会导致海绵弹出托盘, 故不采用)
+**阶段步数**: approach={self.n['approach']} press={self.n['press']} release={self.n['release']} (共 {self.n['approach']+self.n['press']+self.n['release']} 步, 30fps -> { (self.n['approach']+self.n['press']+self.n['release'])/30.0:.1f}s 视频)
+**交互序列**: 接近 -> 下压挤压 -> 缓慢释放恢复 (释放缓慢且浅, ~0.8mm/步, 避免弹能弹出; 保持/快速释放均会导致海绵弹出托盘, 故不采用)
 
 ## 柔性体仿真能力体现
 
@@ -409,8 +424,9 @@ class SqueezeDemo:
    是真正的三维体积弹性体 (区别于 Stage 4 布料的二维 PBD.Cloth)。
 2. **挤压形变**: 机械臂下压使海绵粒子产生 {s['max_pure_deformation_cm']:.2f} cm 的纯形变位移
    (扣除整体平移), 海绵发生压缩+侧胀+凹陷 -- 这是 PBD 三维弹性求解器对机械臂按压的物理响应。
-3. **高度压缩**: 海绵高度由 rest {s['rest_height_m']*100:.2f} cm 变为压缩后 {s['final_height_m']*100:.2f} cm,
-   体现三维弹性体的可压缩性。
+3. **压缩与弹性恢复**: 下压使海绵产生 {s['max_pure_deformation_cm']:.2f} cm 峰值纯形变 (压缩+侧胀+凹陷);
+   缓慢释放后海绵高度恢复至 {s['final_height_m']*100:.2f} cm (近 rest {s['rest_height_m']*100:.2f} cm),
+   体现三维弹性体的可压缩性与弹性恢复特性。
 4. **刚柔耦合**: Franka (刚体) + PBD.Elastic 海绵 (三维柔性体) 接触解算, 机械臂运动驱动海绵形变。
 5. **无过度穿透**: 全程指尖顶点↔海绵粒子最小间距与海绵↔桌面穿透均在容差 ({PENETRATION_TOLERANCE*1000:.0f}mm) 内
    (PBD 非 IPC, 不宣称数学零穿透, 容差用于演示一致性)。
@@ -442,8 +458,8 @@ def run_demo(steps, output_dir):
 
 def main():
     p = argparse.ArgumentParser(description="Stage 4 sponge squeeze demo")
-    p.add_argument("--steps", type=int, default=80,
-                   help="Total sim steps (default 80 = 30 approach + 50 press)")
+    p.add_argument("--steps", type=int, default=180,
+                   help="Total sim steps (default 180 = 80 approach + 50 press + 50 release = 6s @ 30fps)")
     p.add_argument("--output_dir", type=str, default="diagnostics_sponge")
     args = p.parse_args()
     here = Path(__file__).resolve().parent
