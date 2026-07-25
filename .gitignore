@@ -1,5 +1,6 @@
 # Evaluation outputs and debug files (large binary files)
 stage1_*/
+stage1_wide_run.out
 stage2_*/
 classical_*/
 hybrid_*/

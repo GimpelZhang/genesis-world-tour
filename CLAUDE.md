@@ -6,7 +6,7 @@ End-to-end VLA (Vision-Language-Action) model closed-loop simulation using **Ope
 
 **Branch**: `feature-stage3` (Stage 3 = `a6c2b88`; Stage 1/2 merged earlier)
 **Status**:
-- Stage 1 (single-scene reach demo) - functional.
+- Stage 1 (single-scene reach demo) - functional; dual-camera render (VLA input cam unchanged + wide 640×480 human-view cam for the saved MP4).
 - Stage 2 (3-scene VLA batch eval) - complete, 0/3 success (spatial bias: model converges ~27-35cm from block).
 - Stage 3 (Go2 PPO, 2048 envs × 100 iters) - complete. Reward −0.179 -> +13.24; epoch 0/50/100 MP4s delivered.
 - Stage 4 (Franka rigid-deformable + rigid-fluid) - complete, THREE demos:
@@ -41,6 +41,7 @@ conda activate /mnt/robot/conda/envs/autosim
 source /mnt/robot/genesis_vla_env.sh
 python vla_closed_loop_demo.py --task "reach the red block" --steps 500 --output_dir stage1_eval
 ```
+Saves two MP4s: `eval_rollout_*.mp4` (wide 640×480 human-view, pulled back to show the full robot body + table + block) and `eval_rollout_vlaview_*.mp4` (224×224, the unchanged VLA input image). The VLA camera is NOT modified (camera shifts alter model convergence -- see Stage 2); the wide camera is render-only.
 
 ### Stage 2: Batch evaluation
 ```bash
@@ -78,10 +79,10 @@ python verify_stage4.py --demo cloth     # cloth only
 ## Code Structure
 
 ```
-vla_closed_loop_demo.py          # Stage 1 main demo script
+vla_closed_loop_demo.py          # Stage 1 main demo script (dual-camera: VLA input cam + wide human-view cam)
 scene_factory.py                 # Stage 2: config-driven scene generation factory
 batch_eval_vla.py                # Stage 2: batch VLA closed-loop evaluation
-stage1_eval/                     # Stage 1 output directory
+stage1_eval/                     # Stage 1 output (wide-view + vla-view MP4s + trajectory JSON)
 stage2_eval/                     # Stage 2 output directory
   eval_scene_1_blue_target/      # Scene 1: blue target variant
   eval_scene_2_with_distractor/  # Scene 2: red target + green distractor

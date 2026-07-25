@@ -52,6 +52,16 @@ DEFAULT_CONFIG = {
     "camera_pos": (1.0, 0.0, 0.5),
     "camera_lookat": (0.57, -0.08, 0.22),
 
+    # Wide human-view camera (for the SAVED MP4 - NOT the VLA input image).
+    # The VLA camera above is tuned to the model's training distribution and must NOT
+    # change: camera shifts alter the model's convergence point (see CLAUDE.md Stage 2).
+    # This second camera is pulled back + elevated so the saved MP4 shows the full robot
+    # body, the table, and the block (human-view video, render-only, physics unchanged).
+    "wide_camera_pos": (2.2, 1.6, 1.7),
+    "wide_camera_lookat": (0.4, 0.0, 0.35),
+    "wide_camera_res": (640, 480),
+    "wide_camera_fov": 45,
+
     # Success detection - NEW: gripper touching block
     "touch_threshold": 0.035,  # meters (3.5cm - slightly less than half block diagonal)
 
@@ -291,6 +301,16 @@ def main():
         up=(0, 0, 1),
     )
 
+    # Wide human-view camera (saved MP4). Separate from the VLA camera so the model's
+    # input image is unchanged; only the human-view video is pulled back.
+    wide_cam = scene.add_camera(
+        res=cfg["wide_camera_res"],
+        pos=cfg["wide_camera_pos"],
+        lookat=cfg["wide_camera_lookat"],
+        up=(0, 0, 1),
+        fov=cfg["wide_camera_fov"],
+    )
+
     scene.build()
 
     # Configure joints
@@ -333,7 +353,8 @@ def main():
 
     # --- 4. Control loop ---
     print(f"\n[3/6] Running closed-loop control (max {cfg['max_steps']} steps)...")
-    frames = []
+    frames = []           # VLA-view frames (224x224) - the model's input image
+    wide_frames = []      # Wide human-view frames (640x480) - the saved MP4
     trajectory = []
     raw_actions = []
     task_success = False
@@ -342,7 +363,7 @@ def main():
     prev_finger_center = (left_finger.get_pos().cpu().numpy() + right_finger.get_pos().cpu().numpy()) / 2.0
 
     for step_idx in range(cfg["max_steps"]):
-        # Render observation
+        # Render VLA observation (tuned camera - do NOT change, model depends on it)
         img = cam.render(rgb=True)
         if isinstance(img, tuple):
             img = img[0]
@@ -351,6 +372,16 @@ def main():
         else:
             img_uint8 = img.astype(np.uint8)
         frames.append(img_uint8)
+
+        # Render wide human-view frame for the saved MP4 (separate camera, render-only)
+        wide_img = wide_cam.render(rgb=True)
+        if isinstance(wide_img, tuple):
+            wide_img = wide_img[0]
+        if wide_img.dtype in (np.float32, np.float64):
+            wide_img = (np.clip(wide_img, 0, 1) * 255).astype(np.uint8)
+        else:
+            wide_img = wide_img.astype(np.uint8)
+        wide_frames.append(wide_img)
 
         # VLA inference (OpenVLA API: processor builds input_ids, model.predict_action denormalizes)
         from PIL import Image
@@ -503,25 +534,42 @@ def main():
     # --- 5. Save artifacts ---
     print(f"\n[4/6] Saving artifacts to {output_dir}/...")
 
-    # Video
+    # Video - wide human-view (primary deliverable, pulled back to show robot+table+block)
     video_path = output_dir / f"eval_rollout_{timestamp}.mp4"
     fourcc = cv2.VideoWriter_fourcc(*'mp4v')
-    writer = cv2.VideoWriter(str(video_path), fourcc, cfg["video_fps"], cfg["video_res"])
-    if writer.isOpened() and len(frames) > 0:
-        for frame in frames:
+    writer = cv2.VideoWriter(str(video_path), fourcc, cfg["video_fps"], cfg["wide_camera_res"])
+    if writer.isOpened() and len(wide_frames) > 0:
+        for frame in wide_frames:
             writer.write(cv2.cvtColor(frame, cv2.COLOR_RGB2BGR))
         writer.release()
-        print(f"  Video: {video_path} ({len(frames)} frames, {len(frames)/cfg['video_fps']:.1f}s)")
+        print(f"  Video (wide): {video_path} ({len(wide_frames)} frames, "
+              f"{cfg['wide_camera_res'][0]}x{cfg['wide_camera_res'][1]}, "
+              f"{len(wide_frames)/cfg['video_fps']:.1f}s)")
     else:
-        print(f"  WARNING: Video writer failed")
+        print(f"  WARNING: Wide video writer failed")
 
-    # Keyframes
+    # Video - VLA-view (the model's input image, for record/verification - unchanged camera)
+    vla_video_path = output_dir / f"eval_rollout_vlaview_{timestamp}.mp4"
+    vla_writer = cv2.VideoWriter(str(vla_video_path), fourcc, cfg["video_fps"], cfg["video_res"])
+    if vla_writer.isOpened() and len(frames) > 0:
+        for frame in frames:
+            vla_writer.write(cv2.cvtColor(frame, cv2.COLOR_RGB2BGR))
+        vla_writer.release()
+        print(f"  Video (vla-view): {vla_video_path} ({len(frames)} frames, "
+              f"{cfg['video_res'][0]}x{cfg['video_res'][1]}, "
+              f"{len(frames)/cfg['video_fps']:.1f}s)")
+    else:
+        print(f"  WARNING: VLA-view video writer failed")
+
+    # Keyframes - wide (human view) + VLA-view (model input)
     keyframe_indices = [0, total_steps // 4, total_steps // 2, 3 * total_steps // 4, total_steps - 1]
     keyframe_indices = sorted(set(min(i, len(frames) - 1) for i in keyframe_indices))
     for i, idx in enumerate(keyframe_indices):
-        kf_path = output_dir / f"frame_{i}_{idx:04d}_{timestamp}.png"
-        cv2.imwrite(str(kf_path), cv2.cvtColor(frames[idx], cv2.COLOR_RGB2BGR))
-    print(f"  Keyframes: {len(keyframe_indices)} saved")
+        cv2.imwrite(str(output_dir / f"frame_{i}_{idx:04d}_{timestamp}.png"),
+                    cv2.cvtColor(wide_frames[idx], cv2.COLOR_RGB2BGR))
+        cv2.imwrite(str(output_dir / f"frame_vlaview_{i}_{idx:04d}_{timestamp}.png"),
+                    cv2.cvtColor(frames[idx], cv2.COLOR_RGB2BGR))
+    print(f"  Keyframes: {len(keyframe_indices)} wide + {len(keyframe_indices)} vla-view saved")
 
     # Trajectory JSON
     traj_path = output_dir / f"trajectory_{timestamp}.json"
@@ -549,7 +597,12 @@ def main():
         "final_block_pos": block_pos_final.tolist(),
         "pos_scale": cfg["pos_scale"],
         "video_file": str(video_path.name),
+        "video_file_vla_view": str(vla_video_path.name),
         "total_frames": len(frames),
+        "vla_camera": {"pos": list(cfg["camera_pos"]), "lookat": list(cfg["camera_lookat"]),
+                       "res": list(cfg["video_res"])},
+        "wide_camera": {"pos": list(cfg["wide_camera_pos"]), "lookat": list(cfg["wide_camera_lookat"]),
+                        "res": list(cfg["wide_camera_res"]), "fov": cfg["wide_camera_fov"]},
     }
     log_path = output_dir / f"run_log_{timestamp}.json"
     with open(log_path, "w") as f:
