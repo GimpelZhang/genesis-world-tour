@@ -148,7 +148,7 @@ def build_scene():
             rho=1000.0, stiffness=5000.0, exponent=7.0,
             mu=0.01, gamma=0.0, sampler="regular",
         ),
-        surface=gs.surfaces.Plastic(color=(0.2, 0.45, 1.0)),  # blue
+        surface=gs.surfaces.Plastic(color=(0.2, 0.45, 1.0), vis_mode="recon"),  # blue, surface-reconstructed (smooth water, not particle balls)
     )
 
     # Side camera on +Y, looking at the glass: the arm approaches from -X (robot side) and
