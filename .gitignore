@@ -4,7 +4,8 @@ stage1_wide_run.out
 stage2_*/
 classical_*/
 hybrid_*/
-!stage1_eval/.gitkeep
+
+# stage1_eval/ is fully ignored by stage1_*/ above (no .gitkeep placeholder).
 
 # Stage 3: track source .py, ignore large training artifacts (checkpoints, MP4, tfevents)
 stage3/logs/
